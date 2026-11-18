@@ -1,0 +1,39 @@
+# Логи
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Зависимости и сборка
+node_modules
+dist
+FinPort.mjs
+dist-ssr
+*.local
+
+# Личные данные: в публичный репозиторий не попадают
+data/
+.cache/
+FinPort.env
+FinPort.store.json
+*.store.json
+
+# Скриншоты и снимки проверок
+checks/shots/
+
+# Окружение и редакторы
+.env
+.env.*
+!.env.example
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.vite-source-tags.js

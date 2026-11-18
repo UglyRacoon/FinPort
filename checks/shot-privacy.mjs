@@ -1,0 +1,13 @@
+﻿import { chromium } from "playwright-core";
+const EXE = (process.env.LOCALAPPDATA || "") + "/ms-playwright/chromium-1208/chrome-win64/chrome.exe";
+const b = await chromium.launch({ executablePath: EXE, headless: true });
+const p = await b.newPage({ viewport: { width: 1440, height: 950 } });
+await p.goto("http://127.0.0.1:8787/#settings", { waitUntil: "networkidle" });
+await p.waitForTimeout(800);
+await p.addStyleTag({ content: ".settings-panel:first-of-type{display:none}" });
+await p.waitForTimeout(300);
+const text = await p.evaluate(() => document.body.innerText);
+const digits = text.match(/\d{4,}/g) || [];
+console.log("видимый текст содержит числа из 4+ цифр:", digits.length ? [...new Set(digits)].join(", ") : "нет");
+console.log("есть ли маска счёта:", /••••|·\s*\d{3,}/.test(text));
+await b.close();
