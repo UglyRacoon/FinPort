@@ -54,6 +54,7 @@ import {
 import Importer from "./components/Import";
 import IncomeSection from "./components/Income";
 import Assistant, { AiPanel } from "./components/Assistant";
+import ReportImport from "./components/ReportImport";
 import {
   netInvested,
   flowsFrom,
@@ -1445,6 +1446,10 @@ function App() {
                       </button>
                     </section>
                   </div>
+                  <ReportImport
+                    onImported={(next) => setPersonal(next as Personal)}
+                    onToast={setToast}
+                  />
                   <section className="panel padded">
                     <h2>История импорта</h2>
                     {personal.reports?.length ? (

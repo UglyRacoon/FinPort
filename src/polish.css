@@ -1383,3 +1383,112 @@
     gap: 7px;
   }
 }
+
+/* --- импорт отчёта брокера --- */
+.file-hidden {
+  display: none;
+}
+.import-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
+}
+.import-preview {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border, #28303f);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.import-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.import-head b {
+  font-size: 14px;
+}
+.import-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.import-facts .detail-row {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border, #28303f);
+  border-radius: 8px;
+  background: #131a26;
+}
+.import-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.import-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  color: #cfd8e6;
+  background: #1a2231;
+  border: 1px solid var(--border, #28303f);
+  border-radius: 999px;
+}
+.import-chip b {
+  color: #e8eefb;
+}
+.import-sample {
+  overflow-x: auto;
+}
+.import-sample table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.import-sample th {
+  text-align: left;
+  font-weight: 500;
+  color: #8d99ad;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border, #28303f);
+}
+.import-sample td {
+  padding: 7px 8px;
+  border-bottom: 1px solid #1f2735;
+  white-space: nowrap;
+}
+.import-sample .right {
+  text-align: right;
+}
+.import-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.notice.warning {
+  color: #e9c48b;
+  border-color: #4a3c22;
+}
+.notice.success {
+  color: #9fd8c2;
+  border-color: #234437;
+}
+@media (max-width: 700px) {
+  .import-facts {
+    grid-template-columns: 1fr;
+  }
+  .import-sample table {
+    font-size: 11px;
+  }
+}

@@ -170,6 +170,9 @@ check("Экспорт CSV скачивается", !!download, download?.suggest
 /* 12. Нижнее меню открывается на телефоне */
 await page.goto(`${BASE}/#overview`, { waitUntil: "networkidle" });
 await page.waitForTimeout(300);
+/* Панель прячется при прокрутке вниз — возвращаемся наверх, как пользователь. */
+await page.evaluate(() => window.scrollTo(0, 0));
+await page.waitForTimeout(500);
 await page.click(".bottom-nav button:has-text('Меню')");
 await page.waitForTimeout(350);
 const menuOpen = await page.locator(".sidebar.mobile-open").count();

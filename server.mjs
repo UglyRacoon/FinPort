@@ -904,6 +904,232 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { configured: false });
     }
 
+/* ------------------------------------------- импорт отчётов брокера ---- */
+/* Клиент разбирает файл у себя (там есть DOMParser и xlsx), а сервер
+   проверяет дубликаты по сохранённому портфелю и сливает новые операции. */
+const IMPORT_TYPES = {
+  CASH_IN: "Пополнение",
+  CASH_OUT: "Вывод",
+  BUY: "Покупка",
+  SELL: "Продажа",
+  DIVIDEND: "Дивиденды",
+  AMORTISATION: "Амортизация",
+};
+
+const canonicalType = (type) =>
+  ({
+    Пополнение: "CASH_IN",
+    Вывод: "CASH_OUT",
+    Покупка: "BUY",
+    Продажа: "SELL",
+    Дивиденды: "DIVIDEND",
+    Купон: "DIVIDEND",
+    Амортизация: "AMORTISATION",
+  })[type] || type;
+
+const importKey = (o) => {
+  const type = canonicalType(o.type);
+  const cash = type === "CASH_IN" || type === "CASH_OUT";
+  /* У сделок сумму в ключ не берём: она зависит от комиссии и способа
+     расчёта, а сама операция определяется датой, бумагой, количеством и ценой. */
+  const trade = type === "BUY" || type === "SELL";
+  return [
+    String(o.date || "").slice(0, 10),
+    type,
+    cash ? "" : String(o.ticker || "").toUpperCase(),
+    cash ? "" : Number(o.quantity || 0).toFixed(4),
+    cash ? "" : Number(o.price || 0).toFixed(4),
+    trade ? "" : Number(o.amount || 0).toFixed(2),
+    cash ? String(o.note || "").slice(0, 40) : "",
+  ].join("|");
+};
+
+const round2 = (v) => Math.round(v * 100) / 100;
+
+/** Слияние новых операций: позиции, кэш, итоги. Возвращает новый портфель. */
+function mergeImport(personal, fresh, meta) {
+  const holdings = (personal.holdings || []).map((h) => ({ ...h }));
+  const byTicker = new Map(holdings.map((h) => [h.ticker, h]));
+  const ops = [...(personal.ops || [])];
+  let cashDelta = 0;
+
+  for (const o of fresh) {
+    const type = canonicalType(o.type);
+    const quantity = Number(o.quantity || 0);
+    const price = Number(o.price || 0);
+    const fee = Number(o.fee || 0);
+    const amount = Number(o.amount || 0);
+
+    if (type === "BUY" || type === "SELL") {
+      let h = byTicker.get(o.ticker);
+      if (!h) {
+        h = {
+          ticker: o.ticker,
+          name: String(o.note || o.ticker).slice(0, 60),
+          kind: "Акции",
+          sector: "Прочее",
+          quantity: 0,
+          value: 0,
+          cost: 0,
+          trend: [],
+        };
+        holdings.push(h);
+        byTicker.set(o.ticker, h);
+      }
+      const unit = h.quantity ? h.value / h.quantity : price;
+      if (type === "BUY") {
+        h.quantity += quantity;
+        h.cost += quantity * price + fee;
+      } else {
+        const share = h.quantity > 0 ? Math.min(1, quantity / h.quantity) : 0;
+        h.cost -= h.cost * share;
+        h.quantity -= quantity;
+      }
+      h.value = h.quantity * unit;
+      ops.push({
+        id: "imp-" + ops.length,
+        date: o.date,
+        type: IMPORT_TYPES[type],
+        ticker: o.ticker,
+        quantity,
+        price,
+        amount: type === "BUY" ? -(quantity * price + fee) : quantity * price - fee,
+        fee,
+        currency: o.currency || "RUB",
+        external: false,
+        note: String(o.note || ""),
+      });
+      continue;
+    }
+
+    cashDelta += amount;
+    const isIncomeType = type === "DIVIDEND" || type === "AMORTISATION";
+    ops.push({
+      id: "imp-" + ops.length,
+      date: o.date,
+      type:
+        type === "DIVIDEND"
+          ? /купон/i.test(String(o.note || ""))
+            ? "Купон"
+            : "Дивиденды"
+          : IMPORT_TYPES[type] || type,
+      ticker: o.ticker || "",
+      quantity: 0,
+      price: 0,
+      amount: isIncomeType ? amount : amount,
+      fee: 0,
+      currency: o.currency || "RUB",
+      external: o.external !== false,
+      note: String(o.note || ""),
+    });
+  }
+
+  if (cashDelta) {
+    let cash = byTicker.get("CASH");
+    if (!cash) {
+      cash = {
+        ticker: "CASH",
+        name: "Денежные средства",
+        kind: "Кэш",
+        sector: "Кэш",
+        quantity: 1,
+        value: 0,
+        cost: 0,
+        trend: [],
+      };
+      holdings.push(cash);
+      byTicker.set("CASH", cash);
+    }
+    cash.value = round2(cash.value + cashDelta);
+    cash.cost = cash.value;
+  }
+
+  const externalIn = ops
+    .filter((o) => o.type === "Пополнение" && o.external !== false)
+    .reduce((s, o) => s + (Number(o.amount) || 0), 0);
+  const externalOut = ops
+    .filter((o) => o.type === "Вывод" && o.external !== false)
+    .reduce((s, o) => s + Math.abs(Number(o.amount) || 0), 0);
+  const value = round2(holdings.reduce((s, h) => s + (Number(h.value) || 0), 0));
+
+  const totals = {
+    ...(personal.totals || {}),
+    value,
+    invested: round2(externalIn),
+    withdrawn: round2(externalOut),
+    netInvested: round2(externalIn - externalOut),
+  };
+
+  const reports = [
+    {
+      id: "rep-" + Date.now(),
+      name: meta?.name || "Отчёт брокера",
+      broker: meta?.broker || "",
+      date: new Date().toISOString(),
+      count: fresh.length,
+      added: fresh.length,
+    },
+    ...(personal.reports || []),
+  ].slice(0, 40);
+
+  return { ...personal, holdings, ops, totals, reports, priceSource: meta?.broker || personal.priceSource };
+}
+
+    if (path === "/api/import/preview" && req.method === "POST") {
+      const body = await readBody(req);
+      const incoming = Array.isArray(body?.ops) ? body.ops : [];
+      if (!incoming.length) return json(res, 400, { error: "В отчёте нет операций." });
+      const personal = hydrate();
+      const existing = new Set((personal.ops || []).map(importKey));
+      const seen = new Set();
+      const fresh = incoming.filter((o) => {
+        const k = importKey(o);
+        if (existing.has(k) || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      const byType = {};
+      for (const o of fresh) {
+        const t = canonicalType(o.type);
+        byType[t] = (byType[t] || 0) + 1;
+      }
+      const dates = fresh.map((o) => String(o.date || "").slice(0, 10)).sort();
+      return json(res, 200, {
+        total: incoming.length,
+        fresh: fresh.length,
+        duplicates: incoming.length - fresh.length,
+        from: dates[0] || "",
+        to: dates[dates.length - 1] || "",
+        byType,
+        sample: fresh.slice(0, 10),
+      });
+    }
+
+    if (path === "/api/import/apply" && req.method === "POST") {
+      const body = await readBody(req);
+      const incoming = Array.isArray(body?.ops) ? body.ops : [];
+      if (!incoming.length) return json(res, 400, { error: "Нечего импортировать." });
+      const personal = hydrate();
+      const existing = new Set((personal.ops || []).map(importKey));
+      const seen = new Set();
+      const fresh = incoming.filter((o) => {
+        const k = importKey(o);
+        if (existing.has(k) || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      if (!fresh.length)
+        return json(res, 200, { added: 0, skipped: incoming.length, personal });
+      const next = mergeImport(personal, fresh, body?.meta || {});
+      saveStore(next);
+      quoteCache.key = "";
+      return json(res, 200, {
+        added: fresh.length,
+        skipped: incoming.length - fresh.length,
+        personal: next,
+      });
+    }
+
     if (path === "/api/quotes") {
       /* Живые цены: T-Invest, если подключён токен, иначе публичные данные MOEX.
          Токен нужен только для брокерских цен, без него приложение тоже живёт. */
