@@ -930,9 +930,12 @@ const canonicalType = (type) =>
 const importKey = (o) => {
   const type = canonicalType(o.type);
   const cash = type === "CASH_IN" || type === "CASH_OUT";
-  /* У сделок сумму в ключ не берём: она зависит от комиссии и способа
-     расчёта, а сама операция определяется датой, бумагой, количеством и ценой. */
+  /* У сделок сумма в ключ не берём: она зависит от комиссии и способа
+     расчёта, а сама операция определяется датой, бумагой, количеством и ценой.
+     У внешних движений (пополнение, вывод) не берём примечание: один и тот же
+     взнос приходит из отчётов разных брокеров с разными подписями. */
   const trade = type === "BUY" || type === "SELL";
+  const byNote = cash && o.external === false;
   return [
     String(o.date || "").slice(0, 10),
     type,
@@ -940,7 +943,7 @@ const importKey = (o) => {
     cash ? "" : Number(o.quantity || 0).toFixed(4),
     cash ? "" : Number(o.price || 0).toFixed(4),
     trade ? "" : Number(o.amount || 0).toFixed(2),
-    cash ? String(o.note || "").slice(0, 40) : "",
+    byNote ? String(o.note || "").slice(0, 40) : "",
   ].join("|");
 };
 

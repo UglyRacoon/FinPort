@@ -69,7 +69,7 @@ export const opKey = (o: {
     cash ? "" : o.quantity.toFixed(4),
     cash ? "" : o.price.toFixed(4),
     trade ? "" : o.amount.toFixed(2),
-    cash ? clean(o.note || "").slice(0, 40) : "",
+    cash ? "" : clean(o.note || "").slice(0, 40),
   ].join("|");
 };
 
