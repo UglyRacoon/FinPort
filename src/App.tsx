@@ -413,7 +413,7 @@ function App() {
     goal = personal.goal || defaultGoal,
     /* Ставка применяется только к будущим выплатам (они приходят до налога).
        Прошлые выплаты в отчёте уже после удержания — их не трогаем. */
-    tax = personal.useTax ? (personal.tax ?? 13) : 0;
+    tax = (personal.useTax ?? true) ? (personal.tax ?? 13) : 0;
   const goalValue =
     goal.kind === "Стоимость портфеля" ? total : (total * goal.yield) / 100;
   const progress = Math.min(100, (goalValue / goal.amount) * 100);
@@ -2251,7 +2251,7 @@ function SettingsForm({
 }) {
   const [tax, setTax] = useState(personal.tax ?? 13),
     [rf, setRf] = useState(personal.rf ?? 10),
-    [enabled, enable] = useState(!!personal.useTax),
+    [enabled, enable] = useState(personal.useTax ?? true),
     [refreshOn, setRefreshOn] = useState(personal.refresh?.enabled ?? true),
     [hours, setHours] = useState(personal.refresh?.hours ?? 0),
     [minutes, setMinutes] = useState(personal.refresh?.minutes ?? 30),
