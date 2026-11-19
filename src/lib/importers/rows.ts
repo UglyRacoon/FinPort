@@ -4,7 +4,7 @@
  */
 export type ImportOp = {
   date: string;
-  /** BUY | SELL | DIVIDEND | AMORTISATION | CASH_IN | CASH_OUT */
+  /** BUY | SELL | DIVIDEND | AMORTISATION | CASH_IN | CASH_OUT | SPLIT */
   type: string;
   ticker: string;
   quantity: number;

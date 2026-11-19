@@ -1492,3 +1492,86 @@
     font-size: 11px;
   }
 }
+
+/* --- п.2: «Осталось» выровнено с остальным содержимым блока цели --- */
+.goal-remaining {
+  padding-left: 18px;
+  padding-right: 18px;
+  padding-bottom: 14px;
+}
+
+/* --- п.3: подпись средней цены — мелкая, над линией, справа --- */
+.chart-marker {
+  transform: translateY(calc(-100% - 3px));
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #141b27d9;
+  border: 1px solid #2c364a;
+  box-shadow: none;
+  font-size: 9.5px;
+  color: #b9c2d4;
+}
+.chart-marker span {
+  font-size: 9px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #8d97a9;
+}
+.chart-marker b {
+  font-size: 9.5px;
+  font-weight: 560;
+  color: #cdbdf0;
+}
+.chart-marker[data-pos="top"] {
+  transform: translateY(3px);
+}
+.chart-marker[data-pos="bottom"] {
+  transform: translateY(calc(-100% - 3px));
+}
+
+/* --- п.4: столбцы доходности по месяцам стоят на общей базовой линии --- */
+.mb-col {
+  position: relative;
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+}
+.mb-col i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 3px;
+}
+.mb-col i.up {
+  bottom: 50%;
+  margin-bottom: 1px;
+  border-radius: 3px 3px 0 0;
+  transform: none;
+  align-self: auto;
+  margin-top: 0;
+}
+.mb-col i.down {
+  top: 50%;
+  margin-top: 1px;
+  border-radius: 0 0 3px 3px;
+  align-self: auto;
+}
+
+/* --- п.5: счётчики на вкладках календаря выплат --- */
+.tab-count {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: #232c3d;
+  color: #94a0b4;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.tabs button.active .tab-count {
+  background: #33405a;
+  color: #dfe6f1;
+}

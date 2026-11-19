@@ -1639,18 +1639,17 @@ function App() {
           </div>
           {selected.trend.length > 1 && (
             <div className="asset-detail-chart">
+              {/* Ось в рублях за бумагу: пунктир — средняя цена покупки. */}
               <MainChart
-                values={selected.trend.map(
-                  (v) =>
-                    (v / selected.trend[selected.trend.length - 1]) *
-                    selected.value,
-                )}
+                values={selected.trend}
                 period="1М"
-                asof={demo!.asof}
+                asof={asofDate}
+                priceAxis
                 marker={{
-                  value: selected.cost,
-                  text: rub(selected.cost / selected.quantity, 2),
-                  label: "Средняя цена покупки",
+                  value: selected.quantity
+                    ? selected.cost / selected.quantity
+                    : 0,
+                  text: `${rub(selected.quantity ? selected.cost / selected.quantity : 0, 2)} · средняя`,
                 }}
               />
             </div>

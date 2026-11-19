@@ -349,6 +349,11 @@ export default function IncomeSection({
       ? futureRows.map((f) => ({ date: f.date, amount: futNet(f) }))
       : pastRows.map((e) => ({ date: e.date, amount: e.amount })),
   );
+  /* База для счётчиков на вкладках: до фильтра по типу выплаты. */
+  const typeBase: { type: string }[] =
+    tab === "Будущие"
+      ? future
+      : events.filter((e) => ["Дивиденды", "Купон"].includes(e.type));
   const visible = monthGroups.slice(0, limit);
   const visibleCount = visible.length ? visible[visible.length - 1].to + 1 : 0;
 
@@ -460,6 +465,13 @@ export default function IncomeSection({
               }}
             >
               {t === "Купон" ? "Купоны и погашения" : t}
+              {/* Счётчик сразу показывает, сколько всего таких выплат:
+                  «Дивиденды» могут быть единичными, а купоны — сотнями. */}
+              <span className="tab-count">
+                {t === "Все"
+                  ? typeBase.length
+                  : typeBase.filter((e) => e.type === t).length}
+              </span>
             </button>
           ))}
         </div>

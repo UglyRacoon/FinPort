@@ -914,6 +914,7 @@ const IMPORT_TYPES = {
   SELL: "Продажа",
   DIVIDEND: "Дивиденды",
   AMORTISATION: "Амортизация",
+  SPLIT: "Дробление",
 };
 
 const canonicalType = (type) =>
@@ -925,6 +926,7 @@ const canonicalType = (type) =>
     Дивиденды: "DIVIDEND",
     Купон: "DIVIDEND",
     Амортизация: "AMORTISATION",
+    Дробление: "SPLIT",
   })[type] || type;
 
 const importKey = (o) => {
@@ -962,6 +964,30 @@ function mergeImport(personal, fresh, meta) {
     const price = Number(o.price || 0);
     const fee = Number(o.fee || 0);
     const amount = Number(o.amount || 0);
+
+    /* Дробление и консолидация: количество умножается на коэффициент,
+       себестоимость и стоимость позиции не меняются. */
+    if (type === "SPLIT") {
+      const h = byTicker.get(o.ticker);
+      const ratio = Number(o.quantity) || 0;
+      if (h && ratio > 0 && h.quantity) {
+        h.quantity = Math.round(h.quantity * ratio * 1e6) / 1e6;
+      }
+      ops.push({
+        id: "imp-" + ops.length,
+        date: o.date,
+        type: IMPORT_TYPES[type],
+        ticker: o.ticker,
+        quantity: ratio,
+        price: 0,
+        amount: 0,
+        fee: 0,
+        currency: o.currency || "RUB",
+        external: false,
+        note: String(o.note || ""),
+      });
+      continue;
+    }
 
     if (type === "BUY" || type === "SELL") {
       let h = byTicker.get(o.ticker);

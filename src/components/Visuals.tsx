@@ -102,9 +102,15 @@ export function AssetIcon({ a }: { a: Asset }) {
   }
   return <span className={"asset-icon " + c}>{icon}</span>;
 }
-function points(values: number[], w: number, h: number, pad = 5) {
-  const mn = Math.min(...values),
-    mx = Math.max(...values);
+function points(
+  values: number[],
+  w: number,
+  h: number,
+  pad = 5,
+  domain?: [number, number],
+) {
+  const mn = domain ? domain[0] : Math.min(...values),
+    mx = domain ? domain[1] : Math.max(...values);
   return values.map((v, i) => [
     pad + (i / Math.max(values.length - 1, 1)) * (w - pad * 2),
     h - pad - ((v - mn) / (mx - mn || 1)) * (h - pad * 2),
@@ -154,12 +160,15 @@ export function MainChart({
   period,
   asof,
   marker,
+  priceAxis = false,
 }: {
   values: number[];
   period: string;
   asof: string;
   /** Пунктирная линия-ориентир: value — в единицах графика, text — подпись. */
   marker?: { value: number; text: string; label?: string };
+  /** Ось в рублях за бумагу, а не в миллионах стоимости позиции. */
+  priceAxis?: boolean;
 }) {
   const id = useId().replace(/:/g, "");
   const [hover, setHover] = useState<number | null>(null);
@@ -170,20 +179,24 @@ export function MainChart({
         <span>В отчёте нет истории стоимости за период</span>
       </div>
     );
-  const pts = points(values, 640, 145, 7),
+  const mx = Math.max(...values),
+    mn = Math.min(...values);
+  /* Диапазон оси расширяем до ориентира, иначе средняя цена оказывается
+     за пределами графика и линия липнет к самому краю. */
+  const hasMarker = !!marker && Number.isFinite(marker.value);
+  const span = (mx - mn) || Math.abs(mx) || 1;
+  /* Небольшой запас сверху: подпись средней цены должна помещаться над
+     пунктиром, а не липнуть к краю графика. */
+  const lo = hasMarker ? Math.min(mn, marker!.value) - span * 0.04 : mn;
+  const hi = hasMarker ? Math.max(mx, marker!.value) + span * 0.22 : mx;
+  const pts = points(values, 640, 145, 7, [lo, hi]),
     path = curve(pts);
   const end = pts[pts.length - 1];
   const idx =
     hover === null ? null : Math.min(values.length - 1, Math.max(0, hover));
-  const mx = Math.max(...values),
-    mn = Math.min(...values);
-  const yMarker =
-    marker && Number.isFinite(marker.value)
-      ? Math.min(
-          138,
-          Math.max(7, 145 - 7 - ((marker.value - mn) / (mx - mn || 1)) * (145 - 14)),
-        )
-      : null;
+  const yMarker = hasMarker
+    ? 145 - 7 - ((marker!.value - lo) / (hi - lo || 1)) * (145 - 14)
+    : null;
   const days =
     period === "1Н"
       ? 6
@@ -328,11 +341,11 @@ export function MainChart({
           <div
             className="chart-marker"
             data-pos={
-              yMarker < 34 ? "top" : yMarker > 111 ? "bottom" : "middle"
+              yMarker < 22 ? "top" : yMarker > 118 ? "bottom" : "middle"
             }
             style={{ top: `${(yMarker / 145) * 100}%` }}
           >
-            <span>{marker.label || "Ориентир"}</span>
+            {marker.label && <span>{marker.label}</span>}
             <b>{marker.text}</b>
           </div>
         )}
@@ -343,14 +356,16 @@ export function MainChart({
               left: `${Math.min(82, Math.max(8, (idx / (values.length - 1)) * 100))}%`,
             }}
           >
-            {rub(values[idx])}
+            {priceAxis ? rub(values[idx], 2) : rub(values[idx])}
           </div>
         )}
       </div>
       <div className="y-axis">
         {[0, 1, 2, 3].map((i) => (
           <span key={i}>
-            {num((mx - ((mx - mn) * i) / 3) / 1000000, 2)} млн
+            {priceAxis
+              ? `${num(hi - ((hi - lo) * i) / 3, 2)} ₽`
+              : `${num((hi - ((hi - lo) * i) / 3) / 1000000, 2)} млн`}
           </span>
         ))}
       </div>

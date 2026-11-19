@@ -39,11 +39,39 @@ export function parseSber(html: string): ImportReport {
   const warnings: string[] = [];
   const byName = new Map<string, string>();
   const securities = new Map<string, string>();
+  const isinToTicker = new Map<string, string>();
+  /* Позиции на начало и конец периода: по ним ловим корпоративные действия. */
+  const qtyMoves = new Map<string, { name: string; start: number; end: number }>();
 
   for (const rows of tablesOf(doc)) {
     const headIdx = rows.findIndex((r) => r.filter(Boolean).length >= 4);
     if (headIdx < 0) continue;
     const header = rows[headIdx];
+
+    /* портфель: Наименование | ISIN | ... | Количество, шт | ... | Количество, шт */
+    if (
+      has(header, "Наименование", "Количество") &&
+      !has(header, "Наименование", "ISIN", "Выпуск") &&
+      !header.some((h) => h.startsWith("Дата"))
+    ) {
+      const iName = colOf(header, "Наименование");
+      const iIsin = colOf(header, "ISIN");
+      const qtyCols = header
+        .map((h, i) => (h.startsWith("Количество") ? i : -1))
+        .filter((i) => i >= 0);
+      if (iIsin >= 0 && qtyCols.length >= 2) {
+        for (const r of rows.slice(headIdx + 1)) {
+          const isin = clean(r[iIsin]);
+          if (!/^[A-Z]{2}[A-Z0-9]{10}$/.test(isin)) continue;
+          qtyMoves.set(isin, {
+            name: clean(r[iName]),
+            start: num(r[qtyCols[0]]),
+            end: num(r[qtyCols[1]]),
+          });
+        }
+      }
+      continue;
+    }
 
     /* справочник бумаг: Наименование | Код | ISIN | ... */
     if (has(header, "Наименование", "ISIN")) {
@@ -54,6 +82,8 @@ export function parseSber(html: string): ImportReport {
         const ticker = clean(r[iCode]).toUpperCase();
         securities.set(ticker, clean(r[iName]));
         byName.set(clean(r[iName]).toLowerCase().replace(/[«»",]/g, ""), ticker);
+        const isin = clean(r[colOf(header, "ISIN")]).toUpperCase();
+        if (isin) isinToTicker.set(isin, ticker);
       }
       continue;
     }
@@ -165,6 +195,38 @@ export function parseSber(html: string): ImportReport {
         });
       }
     }
+  }
+
+  /* Корпоративные действия: количество на конец периода не объясняется
+     сделками — значит было дробление или консолидация. Соотношение считаем
+     арифметически, поэтому формулировка в отчёте не важна. */
+  const traded = new Map<string, number>();
+  for (const o of ops)
+    if (o.type === "BUY" || o.type === "SELL")
+      traded.set(
+        o.ticker,
+        (traded.get(o.ticker) || 0) + (o.type === "BUY" ? o.quantity : -o.quantity),
+      );
+  const lastDate = ops.map((o) => o.date).sort().pop() || "";
+  for (const [isin, m] of qtyMoves) {
+    const ticker = isinToTicker.get(isin) || isin;
+    const expected = m.start + (traded.get(ticker) || 0);
+    if (expected <= 0 || Math.abs(m.end - expected) < 1e-4) continue;
+    const ratio = m.end / expected;
+    if (!(ratio > 0) || Math.abs(ratio - 1) < 1e-6) continue;
+    ops.push({
+      date: lastDate,
+      type: "SPLIT",
+      ticker,
+      quantity: Math.round(ratio * 1e6) / 1e6,
+      price: 0,
+      amount: 0,
+      fee: 0,
+      currency: "RUB",
+      external: false,
+      note: `Корпоративное действие: ${m.start} → ${m.end} (коэффициент ${Math.round(ratio * 1000) / 1000})`,
+    });
+    warnings.push(`Корпоративное действие по ${ticker}: ${m.start} → ${m.end}`);
   }
 
   const dates = ops.map((o) => o.date).sort();

@@ -84,7 +84,9 @@ const avgText = await page.evaluate(() => {
   return row?.querySelector("b")?.textContent?.trim();
 });
 say(
-  !!avgText && marker.value?.replace(/[\s\u00A0]/g, "") === avgText.replace(/[\s\u00A0]/g, ""),
+  !!avgText &&
+    (marker.value || "").split("·")[0].replace(/[\s\u00A0]/g, "") ===
+      avgText.replace(/[\s\u00A0]/g, ""),
   `подпись совпадает со средней ценой покупки: ${avgText}`,
 );
 await page.keyboard.press("Escape");

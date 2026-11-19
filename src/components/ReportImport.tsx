@@ -10,6 +10,7 @@ const TYPE_NAMES: Record<string, string> = {
   AMORTISATION: "Амортизация",
   CASH_IN: "Пополнения",
   CASH_OUT: "Списания",
+  SPLIT: "Корпоративные действия",
 };
 
 type Preview = {
