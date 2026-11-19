@@ -214,17 +214,32 @@ export function parse(rows) {
   return { trades, cash, securities };
 }
 
-/** Остатки по валютам из первой таблицы раздела 2 — для сверки. */
+/** Остатки по валютам из первой таблицы раздела 2 — для сверки.
+ *  Колонки ищем по заголовку: нулевой остаток сдвигал эвристику «первые два
+ *  ненулевых числа», и входящий остаток превращался в сумму прихода. */
 export function cashBalances(rows) {
   const res = [];
+  let head = null;
+  let inSection = false;
   for (const row of rows) {
     const first = clean(row?.[0]);
-    if (!/^[A-Z]{3}$/.test(first)) continue;
-    const nums = (row || [])
-      .map((v, i) => [i, num(v)])
-      .filter(([i, v]) => i > 0 && v !== 0);
-    if (nums.length < 2) continue;
-    res.push({ currency: first, incoming: nums[0][1], outgoing: nums[1][1] });
+    if (/^2\./.test(first)) {
+      inSection = true;
+      continue;
+    }
+    if (isSectionStart(row)) inSection = false;
+    if (!inSection) continue;
+    const map = headerMap(row, ["Валюта", "Входящий остаток", "Исходящий остаток"]);
+    if (map["Входящий остаток"] !== undefined && map["Исходящий остаток"] !== undefined) {
+      head = map;
+      continue;
+    }
+    if (!head || !/^[A-Z]{3}$/.test(first)) continue;
+    res.push({
+      currency: first,
+      incoming: num(row[head["Входящий остаток"]]),
+      outgoing: num(row[head["Исходящий остаток"]]),
+    });
   }
   return res;
 }

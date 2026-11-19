@@ -34,6 +34,7 @@ const COLUMNS = [
   "NKD",
   "FeeCurrency",
   "DoNotAdjustCash",
+  "External",
   "Note",
 ];
 
@@ -119,8 +120,13 @@ console.log(`сделок: ${trades.size} | денежных операций: $
 console.log(`период: ${first?.from} — ${last?.to}`);
 
 /* -------------------------------------------- классификация операций --- */
-const SKIP = /^(Покупка\/продажа|Комиссия за сделки)$/i;
 const rows = [];
+/* Внешние движения — это деньги инвестора. Расчёты по сделкам, комиссии и
+   налоги двигают кэш, но вложенный капитал не меняют, иначе «Вложено»,
+   прибыль и XIRR считаются по фиктивным пополнениям и выводам. */
+const EXTERNAL_KIND =
+  /^(Пополнение|Ввод средств|Зачисление денежных средств|Вывод|Вывод средств|Списание денежных средств)/i;
+const INTERNAL_KIND = /^(Покупка\/продажа|Комиссия|Налог|Удержание)/i;
 
 for (const t of trades.values()) {
   rows.push({
@@ -135,6 +141,7 @@ for (const t of trades.values()) {
     NKD: t.NKD,
     FeeCurrency: t.Currency,
     DoNotAdjustCash: "True",
+    External: "False",
     Note: t.Note,
   });
 }
@@ -152,6 +159,7 @@ for (const d of tinvest.dividendFromNote([...cashOps.values()], securities)) {
     NKD: 0,
     FeeCurrency: "RUB",
     DoNotAdjustCash: "False",
+    External: "False",
     Note: `${d.Note} · ${d._qty} шт. × ${d.Price} ₽`,
   });
 }
@@ -159,6 +167,11 @@ for (const d of tinvest.dividendFromNote([...cashOps.values()], securities)) {
 for (const c of cashOps.values()) {
   if (/Выплата доходов/i.test(c.kind)) continue;
   const isCharge = c.amount < 0;
+  let external = false;
+  if (EXTERNAL_KIND.test(c.kind)) external = true;
+  else if (!INTERNAL_KIND.test(c.kind)) {
+    console.warn(`  неизвестный вид операции «${c.kind}» — считаю внутренним движением`);
+  }
   rows.push({
     Event: isCharge ? "CASH_OUT" : "CASH_IN",
     Date: c.date,
@@ -171,6 +184,7 @@ for (const c of cashOps.values()) {
     NKD: 0,
     FeeCurrency: "RUB",
     DoNotAdjustCash: "False",
+    External: external ? "True" : "False",
     Note: c.kind,
   });
 }
@@ -189,6 +203,7 @@ if (opening !== null && opening > 0) {
     NKD: 0,
     FeeCurrency: "RUB",
     DoNotAdjustCash: "False",
+    External: "True",
     Note: "Входящий остаток на начало первого отчёта",
   });
 }
@@ -240,5 +255,7 @@ writeFileSync(CSV, [COLUMNS.join(","), ...rows.map((r) => COLUMNS.map((c) => esc
 console.log(`\nсоздан ${CSV} — ${rows.length} строк`);
 
 const importer = join(dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "snowball-import.mjs");
-const run = spawnSync(process.execPath, [importer, CSV, "--out", OUT], { stdio: "inherit" });
+/* --offline пробрасываем дальше: нужен для проверок без сети. */
+const extra = flag("offline") ? ["--offline"] : [];
+const run = spawnSync(process.execPath, [importer, CSV, "--out", OUT, ...extra], { stdio: "inherit" });
 process.exit(run.status || 0);

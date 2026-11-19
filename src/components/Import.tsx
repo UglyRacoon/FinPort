@@ -202,11 +202,27 @@ export default function Importer({
     setBusy(true);
     setErr("");
     try {
+      const kept = positions.filter((a) => a.quantity > 0);
+      const costSum = kept.reduce((s, a) => s + (a.cost || 0), 0);
+      const valueSum = kept.reduce((s, a) => s + (a.value || 0), 0);
       await onSave({
         ...personal,
         mode: "imported",
-        holdings: positions.filter((a) => a.quantity > 0),
+        holdings: kept,
         trades,
+        /* Своих операций в таком импорте нет: «Вложено» считаем по цене
+           покупки позиций, иначе оно равно нулю, а прибыль — всей стоимости. */
+        totals: {
+          value: Math.round(valueSum),
+          cost: Math.round(costSum),
+          cash: 0,
+          dividends: 0,
+          coupons: 0,
+          fees: 0,
+          invested: Math.round(costSum),
+          withdrawn: 0,
+          netInvested: Math.round(costSum),
+        },
         priceSource: "Отчёт брокера",
         priceDate: new Date().toISOString(),
         reports: [

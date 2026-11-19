@@ -1,7 +1,11 @@
+import { auth, api, deviceKey } from "./api.mjs";
 /** Проверка привязки T-Invest: путь запроса, доверие сертификату, обработка ошибок. */
 const base = process.argv[2] || "http://127.0.0.1:8787";
-const j = async (path, init) => {
-  const r = await fetch(base + path, init);
+const j = async (path, init = {}) => {
+  const r = await fetch(base + path, {
+    ...init,
+    headers: auth({ "Content-Type": "application/json", ...(init.headers || {}) }),
+  });
   let body = null;
   try {
     body = await r.json();

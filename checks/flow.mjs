@@ -130,7 +130,7 @@ check("«Показать ещё» добавляет операции", more ==
 /* 9. Настройки: подключение T-Invest */
 await page.goto(`${BASE}/#settings`, { waitUntil: "networkidle" });
 await page.waitForTimeout(500);
-const tokenBefore = await page.evaluate(async () => (await (await fetch("/api/tinvest/status")).json()));
+const tokenBefore = await page.evaluate(async () => (await (await fetch("/api/tinvest/status", { headers: { Authorization: "Bearer " + (localStorage.getItem("pf_device_key") || "") } })).json()));
 const hadToken = !!tokenBefore.configured;
 const statusText = (await page.textContent(".provider p"))?.replace(/\s+/g, " ");
 check(
@@ -143,7 +143,7 @@ await page.click('button:has-text("Подключить")');
 await page.waitForTimeout(3000);
 const errText = (await page.textContent(".settings-panel .error").catch(() => "")) || "";
 check("Неверный токен даёт понятную ошибку", /не приняли токен|не принят/i.test(errText), errText.slice(0, 80));
-const tokenAfter = await page.evaluate(async () => (await (await fetch("/api/tinvest/status")).json()));
+const tokenAfter = await page.evaluate(async () => (await (await fetch("/api/tinvest/status", { headers: { Authorization: "Bearer " + (localStorage.getItem("pf_device_key") || "") } })).json()));
 check(
   hadToken ? "Неверный токен не заменил рабочий" : "После отказа токен не сохранён",
   hadToken

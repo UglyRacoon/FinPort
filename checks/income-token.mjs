@@ -25,7 +25,7 @@ say(rows > 10, `выплат в списке: ${rows}`);
 /* вкладка дивидендов */
 await page.click('.tabs button:has-text("Дивиденды")');
 await page.waitForTimeout(700);
-const tokenOn = await page.evaluate(async () => (await (await fetch('/api/tinvest/status')).json()).configured);
+const tokenOn = await page.evaluate(async () => (await (await fetch("/api/tinvest/status", { headers: { Authorization: "Bearer " + (localStorage.getItem("pf_device_key") || "") } })).json()).configured);
 const notice = (await page.textContent(".panel .notice").catch(() => "")) || "";
 const divRows = await page.locator(".event-row").count();
 const hasTokenHint = /подключите токен/i.test(notice);

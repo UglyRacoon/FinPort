@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import https from "node:https";
 import { spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
+import { randomBytes } from "node:crypto";
 
 /* Сборщик одноместного файла подставляет сюда интерфейс и снимок импорта. */
 const EMBEDDED_UI = null; /*__UI__*/
@@ -39,8 +40,31 @@ const LAN = argv.includes("--lan");
 
 const STORE = join(HERE, "FinPort.store.json");
 const ENVFILE = join(HERE, "FinPort.env");
+const DEVICEFILE = join(HERE, "FinPort.device");
 const DIST = resolve(HERE, "dist");
 const ROOT = HERE;
+
+/* Ключ устройства: выдаётся сервером и проверяется на каждом запросе к API.
+   Без него любой процесс на машине (а с --lan — любое устройство в сети)
+   мог читать портфель, удалять токены и перенастраивать ИИ. */
+function deviceKey() {
+  try {
+    if (existsSync(DEVICEFILE)) {
+      const saved = readFileSync(DEVICEFILE, "utf8").trim();
+      if (saved) return saved;
+    }
+  } catch {
+    /* нет файла — создадим */
+  }
+  const fresh = randomBytes(24).toString("hex");
+  try {
+    writeFileSync(DEVICEFILE, fresh + "\n", { mode: 0o600 });
+  } catch {
+    /* каталог только для чтения — ключ будет жить до перезапуска */
+  }
+  return fresh;
+}
+const DEVICE_KEY = deviceKey();
 
 /* ------------------------------------------------------------- токен ---- */
 function readEnvFile(path) {
@@ -233,12 +257,23 @@ async function cbrRates() {
   return fxCache;
 }
 
-const quoteCache = { at: 0, count: -1, prices: [] };
+/* Ключ кэша по составу портфеля, а не по количеству бумаг: продажа одной и
+   покупка другой дают ту же длину списка, но данные должны обновиться. */
+const holdingsKey = (holdings) =>
+  (holdings || [])
+    .map((h) => `${h.ticker}:${h.figi || h.figid || ""}:${Math.round((h.quantity || 0) * 1000)}`)
+    .join("|");
+
+const quoteCache = { at: 0, key: "", prices: [] };
 async function moexQuotes(holdings) {
+  const key = (holdings || [])
+    .map((h) => h.ticker)
+    .sort()
+    .join(",");
   if (
     quoteCache.at &&
     Date.now() - quoteCache.at < 4 * 60e3 &&
-    quoteCache.count === holdings.length
+    quoteCache.key === key
   )
     return quoteCache.prices;
   const boards = [
@@ -299,7 +334,7 @@ async function moexQuotes(holdings) {
     });
   }
   quoteCache.at = Date.now();
-  quoteCache.count = holdings.length;
+  quoteCache.key = key;
   quoteCache.prices = prices;
   return prices;
 }
@@ -393,7 +428,7 @@ async function futurePayments(token, holdings) {
   if (!token || !holdings?.length) return [];
   const today = new Date().toISOString().slice(0, 10);
   const limit = new Date(Date.now() + 365 * 86400e3).toISOString().slice(0, 10);
-  const cacheKey = today + ":" + holdings.length;
+  const cacheKey = today + ":" + holdingsKey(holdings);
   if (futureCache.at && futureCache.key === cacheKey && Date.now() - futureCache.at < 30 * 60e3)
     return futureCache.data;
 
@@ -781,6 +816,27 @@ const uiHtml = () => {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   const path = url.pathname;
+  const remote = String(req.socket.remoteAddress || "");
+  const isLocal =
+    remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+
+  /* Ключ выдаётся только с самого компьютера: издалека он приходит в ссылке. */
+  if (path === "/api/device") {
+    if (!isLocal)
+      return json(res, 403, { error: "Ключ выдаётся только локально." });
+    return json(res, 200, { key: DEVICE_KEY });
+  }
+
+  /* Каждый запрос к API должен нести ключ устройства. */
+  if (path.startsWith("/api/")) {
+    const given = String(req.headers.authorization || "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    if (given !== DEVICE_KEY)
+      return json(res, 401, {
+        error: "Нужен ключ устройства. Откройте адрес из консоли приложения.",
+      });
+  }
 
   try {
     if (path === "/api/portfolio") {
@@ -825,14 +881,10 @@ const server = createServer(async (req, res) => {
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
-      writeFileSync(
-        ENVFILE,
-        `T_INVEST_TOKEN=${String(token).trim()}\n`,
-        { mode: 0o600 },
-      );
+      /* Меняем только строку токена: ключ ИИ в том же файле не трогаем. */
+      writeEnv({ T_INVEST_TOKEN: String(token).trim() });
       process.env.T_INVEST_TOKEN = String(token).trim();
-      fileEnv.T_INVEST_TOKEN = String(token).trim();
-      futureCache.at = 0;
+      futureCache.key = "";
       return json(res, 200, {
         configured: true,
         ok: true,
@@ -843,13 +895,12 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/tinvest/token" && req.method === "DELETE") {
       try {
-        writeFileSync(ENVFILE, "", { mode: 0o600 });
+        writeEnv({ T_INVEST_TOKEN: null });
       } catch {
         /* нет файла */
       }
       delete process.env.T_INVEST_TOKEN;
-      delete fileEnv.T_INVEST_TOKEN;
-      futureCache.at = 0;
+      futureCache.key = "";
       return json(res, 200, { configured: false });
     }
 
@@ -1087,8 +1138,33 @@ const server = createServer(async (req, res) => {
       return send(res, 200, uiHtml(), MIME[".html"]);
 
     if (staticFile(res, path)) return;
-    /* SPA: любой неизвестный путь отдаёт интерфейс */
-    return send(res, 200, uiHtml(), MIME[".html"]);
+    /* SPA: любой неизвестный путь отдаёт интерфейс. Из сети — только по
+       ссылке с ключом, иначе портфель открыт любому в этой сети. */
+    if (!isLocal) {
+      const qk = url.searchParams.get("key") || "";
+      if (qk !== DEVICE_KEY)
+        return send(
+          res,
+          401,
+          `<!doctype html><meta charset="utf-8"><title>Портфель</title>
+<style>body{font-family:system-ui;background:#0f1420;color:#dfe6f1;padding:32px;line-height:1.6}
+code{background:#1a2231;padding:2px 6px;border-radius:4px}</style>
+<h1>Нужна ссылка с ключом</h1>
+<p>Приложение открыто по сети без ключа устройства. Возьмите адрес из окна
+запуска — в нём есть <code>?key=…</code>, — или откройте приложение на самом
+компьютере.</p>`,
+          MIME[".html"],
+        );
+    }
+    return send(
+      res,
+      200,
+      uiHtml().replace(
+        "<head>",
+        `<head><script>window.__PF_DEVICE_KEY__=${JSON.stringify(DEVICE_KEY)}</script>`,
+      ),
+      MIME[".html"],
+    );
   } catch (e) {
     return json(res, 500, { error: e.message });
   }
@@ -1109,12 +1185,15 @@ server.listen(PORT, LAN ? "0.0.0.0" : "127.0.0.1", () => {
   console.log(`\n  Портфель запущен: ${local}`);
   if (LAN) {
     for (const ip of localAddresses())
-      console.log(`  С телефона в той же сети: http://${ip}:${PORT}`);
+      console.log(
+        `  С телефона в той же сети: http://${ip}:${PORT}/?key=${DEVICE_KEY}`,
+      );
     console.log(
-      "  Доступ по сети открыт: данные портфеля видны любому в этой сети.\n" +
+      "  Доступ по сети открыт только по ссылке с ключом выше.\n" +
         "  Windows может спросить разрешение для Node.js — разрешите частные сети.",
     );
   }
+  console.log(`  Ключ устройства: FinPort.device (защищает API от чужих запросов)`);
   console.log(`  Данные: ${existsSync(STORE) ? "FinPort.store.json" : "снимок импорта"}`);
   console.log(`  Токен Т-Инвестиций: ${tokenInfo().token ? tokenInfo().source : "не задан"}`);
   console.log(`  Остановить: Ctrl+C\n`);

@@ -37,3 +37,9 @@ checks/shots/
 *.sln
 *.sw?
 .vite-source-tags.js
+
+# личный список строк для сканера приватности
+checks/private-needles.json
+
+# ключ устройства
+FinPort.device

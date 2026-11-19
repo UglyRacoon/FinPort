@@ -3,6 +3,7 @@
  * репозитории не оказалось личных сумм. В конце возвращает личный портфель.
  */
 import { chromium } from "playwright-core";
+import { auth, api, deviceKey } from "./api.mjs";
 import { mkdirSync, copyFileSync } from "node:fs";
 
 const BASE = process.argv[2] || "http://127.0.0.1:8787";
@@ -39,7 +40,7 @@ const demoValue = (await page.textContent(".balance-number"))?.trim();
 console.log("демо-портфель:", demoValue);
 
 /* ИИ на моке, чтобы на снимке был диалог */
-await fetch(BASE + "/api/ai/config", {
+await api("/api/ai/config", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ baseUrl: MOCK, model: "gpt-4o-mini", apiKey: "demo-key" }),
@@ -85,7 +86,7 @@ for (const s of shots.slice(0, 5)) {
 }
 
 /* уборка: ИИ отключаем, портфель возвращаем личный */
-await fetch(BASE + "/api/ai/config", { method: "DELETE" });
+await api("/api/ai/config", { method: "DELETE" });
 await page.goto(`${BASE}/#overview`, { waitUntil: "networkidle" });
 await page.waitForTimeout(800);
 await page.click(".account-select");

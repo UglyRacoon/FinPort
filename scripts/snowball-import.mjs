@@ -346,20 +346,30 @@ for (const r of rows) {
     nkd,
   };
   feesTotal += fee;
-  const rate = currency === "RUB" ? 1 : fx[currency] || 0;
+  /* Внешнее движение — это деньги инвестора (пополнение или вывод).
+     Расчёты по сделкам, комиссии и налоги тоже двигают кэш, но вложенный
+     капитал не меняют: их помечаем External=false. */
+  const external = String(r.External ?? "true").toLowerCase() !== "false";
+  let rate = currency === "RUB" ? 1 : fx[currency] || 0;
+  if (!rate && currency !== "RUB") {
+    /* Курс не пришёл (ЦБ недоступен): считаем 1:1, чтобы валютная выплата
+       не превратилась в ноль и не ушла в минус. Ошибку видно в консоли. */
+    console.warn(`  нет курса ${currency}: сумма учтена как 1:1`);
+    rate = 1;
+  }
 
   if (type === "CASH_IN") {
     if (currency === "RUB") {
       cashRub += qty;
-      investedTotal += qty;
+      if (external) investedTotal += qty;
     } else cashFx[currency] = (cashFx[currency] || 0) + qty;
-    ops.push({ ...base, amount: currency === "RUB" ? qty : 0 });
+    ops.push({ ...base, amount: currency === "RUB" ? qty : 0, external });
   } else if (type === "CASH_OUT") {
     if (currency === "RUB") {
       cashRub -= qty;
-      withdrawnTotal += qty;
+      if (external) withdrawnTotal += qty;
     } else cashFx[currency] = (cashFx[currency] || 0) - qty;
-    ops.push({ ...base, amount: currency === "RUB" ? -qty : 0 });
+    ops.push({ ...base, amount: currency === "RUB" ? -qty : 0, external });
   } else if (type === "BUY" || type === "SELL") {
     const p = pos(secid);
     const gross = price * qty;
@@ -392,12 +402,13 @@ for (const r of rows) {
     // Price — на бумагу, Quantity — сумма выплаты в валюте выплаты
     const amount = qty || price;
     const rubAmount = amount * rate;
+    const taxRub = fee * rate;
     if (currency === "RUB") cashRub += amount - fee;
-    else cashFx[currency] = (cashFx[currency] || 0) + amount;
+    else cashFx[currency] = (cashFx[currency] || 0) + amount - fee;
     const coupon = isBondId(secid);
-    if (coupon) couponsTotal += rubAmount - fee * rate;
-    else dividendsTotal += rubAmount - fee * rate;
-    taxTotal += fee * rate;
+    if (coupon) couponsTotal += rubAmount - taxRub;
+    else dividendsTotal += rubAmount - taxRub;
+    taxTotal += taxRub;
     income.push({
       id: `inc-${income.length}`,
       date,
@@ -406,6 +417,7 @@ for (const r of rows) {
       amount: round(amount),
       amountRub: round(rubAmount),
       tax: round(fee),
+      taxRub: round(taxRub),
       currency,
     });
     ops.push({ ...base, amount: round((amount - fee) * rate) });
@@ -424,6 +436,7 @@ for (const r of rows) {
       amount: round(amount),
       amountRub: round(amount * rate),
       tax: round(fee),
+      taxRub: round(fee * rate),
       currency,
     });
     ops.push({ ...base, amount: round((amount - fee) * rate) });
@@ -504,10 +517,12 @@ holdings.sort((a, b) => b.value - a.value);
 
 /* ------------------------------------------------ денежные остатки ---- */
 const cnyValue = (cashFx.CNY || 0) * (fx.CNY || 0);
-if (cashRub > 1) {
+/* Отрицательный остаток — это маржинальный долг: он тоже часть портфеля,
+   иначе оценка и структура завышены. */
+if (Math.abs(cashRub) > 0.5) {
   holdings.push({
     ticker: "CASH",
-    name: "Денежные средства",
+    name: cashRub < 0 ? "Денежные средства (долг)" : "Денежные средства",
     kind: "Кэш",
     sector: "Кэш",
     quantity: 1,
@@ -516,10 +531,13 @@ if (cashRub > 1) {
     trend: [],
   });
 }
-if (cnyValue > 1) {
+if (Math.abs(cnyValue) > 0.5) {
   holdings.push({
     ticker: "CASHCNY",
-    name: `Кэш в юанях (${round(cashFx.CNY)} ¥)`,
+    name:
+      cashFx.CNY < 0
+        ? `Кэш в юанях (долг, ${round(cashFx.CNY)} ¥)`
+        : `Кэш в юанях (${round(cashFx.CNY)} ¥)`,
     kind: "Кэш",
     sector: "Кэш",
     quantity: 1,
@@ -538,7 +556,7 @@ const events = income
     title: nameOf.get(i.ticker) || (isBondId(i.ticker) ? "Облигация" : i.ticker),
     type: i.type,
     date: i.date,
-    amount: round(i.amountRub - i.tax),
+    amount: round(i.amountRub - (i.taxRub ?? i.tax)),
     note:
       i.tax > 0
         ? `Удержан налог ${round(i.tax)} ${i.currency}`
@@ -652,21 +670,20 @@ if (dates.length) {
   seriesAdj["1Г"] = pickAdj(253);
   seriesAdj["Все"] = adjusted.slice();
 
-  /* Доходность по месяцам из очищенного индекса: для столбчатой диаграммы. */
+  /* Доходность по месяцам: компаундим дневные изменения индекса, иначе
+     первый торговый день месяца (против прошлого закрытия) теряется. */
   const byMonth = new Map();
   dates.forEach((d, i) => {
     const m = d.slice(0, 7);
-    const cur = byMonth.get(m);
-    if (!cur) byMonth.set(m, { first: adjusted[i], last: adjusted[i] });
-    else cur.last = adjusted[i];
+    const prev = i > 0 ? adjusted[i - 1] : adjusted[i];
+    const dayRet = prev > 0 ? adjusted[i] / prev - 1 : 0;
+    const cur = byMonth.get(m) || { acc: 1 };
+    cur.acc *= 1 + dayRet;
+    byMonth.set(m, cur);
   });
   monthly = [...byMonth.entries()]
-    .map(([month, o]) => ({
-      month,
-      pct: o.first > 0 ? ((o.last / o.first - 1) * 100) : 0,
-    }))
-    .filter((m) => Number.isFinite(m.pct))
-    .map((m) => ({ month: m.month, pct: Math.round(m.pct * 100) / 100 }));
+    .map(([month, o]) => ({ month, pct: Math.round((o.acc - 1) * 10000) / 100 }))
+    .filter((m) => Number.isFinite(m.pct));
 }
 
 /* --------------------------------------- динамика по каждому активу ---- */

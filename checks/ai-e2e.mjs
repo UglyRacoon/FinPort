@@ -1,9 +1,13 @@
+import { auth, api, deviceKey } from "./api.mjs";
 /** Проверка ИИ-модуля через мок-провайдер и очистка после теста. */
 const BASE = process.argv[2] || "http://127.0.0.1:8787";
 const MOCK = process.argv[3] || "http://127.0.0.1:8799/v1";
 const say = (ok, m) => console.log(`${ok ? "  ok  " : " FAIL "} ${m}`);
-const j = async (path, init) => {
-  const r = await fetch(BASE + path, init);
+const j = async (path, init = {}) => {
+  const r = await fetch(BASE + path, {
+    ...init,
+    headers: auth({ "Content-Type": "application/json", ...(init.headers || {}) }),
+  });
   let body = null;
   try {
     body = await r.json();

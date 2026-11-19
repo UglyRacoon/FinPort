@@ -250,11 +250,9 @@ function AssetTable({
 function EventRow({
   e,
   onClick,
-  tax = 0,
 }: {
   e: EventItem;
   onClick: () => void;
-  tax?: number;
 }) {
   return (
     <button className="event-row" onClick={onClick}>
@@ -268,7 +266,11 @@ function EventRow({
           {e.type} <i>·</i> {e.ticker}
         </small>
       </span>
-      <span className="event-money">+{rub(e.amount * (1 - tax / 100))}</span>
+      {/* Выплаты уже после налога: повторно его не удерживаем. */}
+      <span className={"event-money" + (e.amount < 0 ? " negative" : "")}>
+        {e.amount < 0 ? "−" : "+"}
+        {rub(Math.abs(e.amount))}
+      </span>
     </button>
   );
 }
@@ -409,16 +411,19 @@ function App() {
     : personal.seriesAdj?.["1Г"] || [];
   const total = sum(assets),
     goal = personal.goal || defaultGoal,
-    tax = personal.useTax ? (personal.tax ?? 13) : 0,
-    /* В импортированном портфеле суммы выплат — уже после удержания налога. */
-    eventTax = isDemo ? tax : 0;
+    /* Ставка применяется только к будущим выплатам (они приходят до налога).
+       Прошлые выплаты в отчёте уже после удержания — их не трогаем. */
+    tax = personal.useTax ? (personal.tax ?? 13) : 0;
   const goalValue =
     goal.kind === "Стоимость портфеля" ? total : (total * goal.yield) / 100;
   const progress = Math.min(100, (goalValue / goal.amount) * 100);
 
   /* --- метрики по определениям учёта: вложено, прибыль, XIRR, пассивный доход --- */
-  const taxRate = personal.tax ?? 13;
-  const invested = isDemo ? 0 : netInvested(ops);
+  const invested = isDemo
+    ? 0
+    : ops.length
+      ? netInvested(ops)
+      : (personal.totals?.netInvested ?? 0);
   const profit = isDemo ? 0 : total - invested;
   const asofDate = isDemo
     ? demo?.asof || ""
@@ -431,20 +436,23 @@ function App() {
         const s = (personal.series || {})["1Д"] || [];
         if (s.length < 2) return { amount: 0, pct: null as number | null };
         const amount = s[s.length - 1] - s[0] - (dayMeta?.flow || 0);
-        return { amount, pct: s[0] > 0 ? (amount / s[0]) * 100 : null };
+        const base = s[0] + (dayMeta?.flow || 0);
+        return { amount, pct: base > 0 ? (amount / base) * 100 : null };
       })();
   const positionsValue = isDemo
     ? 0
     : (personal.holdings || [])
         .filter((h) => h.kind !== "Кэш")
         .reduce((s, h) => s + h.value, 0);
-  const passive = passiveIncome(personal.future || [], taxRate, positionsValue);
-  const received = isDemo
-    ? { gross: 0, net: 0, count: 0 }
-    : receivedLastYear(personal.income || [], asofDate || "1970-01-01");
   /* Выплаты из API брокера заменяют купоны из снимка импорта, а не дополняют
      их: иначе те же купоны посчитались бы дважды. */
   const future = isDemo ? [] : futureFromApi ?? personal.future ?? [];
+  /* Пассивный доход считаем по тому же списку, что и календарь, иначе KPI
+     расходится с таблицей выплат. */
+  const passive = passiveIncome(future, tax, positionsValue);
+  const received = isDemo
+    ? { gross: 0, net: 0, count: 0 }
+    : receivedLastYear(personal.income || [], asofDate || "1970-01-01");
   const xirrValue = isDemo
     ? { value: null as number | null, basis: "annual" as "annual" | "period" }
     : annualizedOrPeriod(
@@ -1050,7 +1058,6 @@ function App() {
                             <EventRow
                               key={e.id}
                               e={e}
-                              tax={eventTax}
                               onClick={() => openEvent(e)}
                             />
                           ))
@@ -1371,7 +1378,6 @@ function App() {
                         (e) => eventType === "Все" || e.type === eventType,
                       )}
                       month={month}
-                      tax={tax}
                       onEvent={openEvent}
                     />
                   </section>
@@ -1382,7 +1388,7 @@ function App() {
                   future={future}
                   passive={passive}
                   received={received}
-                  taxRate={taxRate}
+                  taxRate={tax}
                   holdings={assets}
                   asof={asofDate}
                   onEvent={openEvent}
@@ -1671,7 +1677,6 @@ function App() {
                 <EventRow
                   key={e.id}
                   e={e}
-                  tax={tax}
                   onClick={() => openEvent(e)}
                 />
               ))
@@ -1738,7 +1743,6 @@ function App() {
                 <EventRow
                   key={e.id}
                   e={e}
-                  tax={tax}
                   onClick={() => openEvent(e)}
                 />
               ))}
@@ -1911,7 +1915,7 @@ function OperationsList({
                 </small>
               </div>
               <strong className={o.amount < 0 ? "" : "positive"}>
-                {o.amount > 0 ? "+" : ""}
+                {o.amount < 0 ? "−" : "+"}
                 {rub(Math.abs(o.amount), 2)}
               </strong>
             </div>
@@ -2178,13 +2182,11 @@ function CalendarView({
   demo,
   events,
   month,
-  tax,
   onEvent,
 }: {
   demo: Demo;
   events: EventItem[];
   month: number;
-  tax: number;
   onEvent: (e: EventItem) => void;
 }) {
   const d = new Date(demo.asof + "T12:00:00"),
@@ -2229,7 +2231,7 @@ function CalendarView({
       <h3 className="subhead">Выплаты за месяц</h3>
       {es.length ? (
         es.map((e) => (
-          <EventRow key={e.id} e={e} tax={tax} onClick={() => onEvent(e)} />
+          <EventRow key={e.id} e={e} onClick={() => onEvent(e)} />
         ))
       ) : (
         <Empty
@@ -2256,9 +2258,11 @@ function SettingsForm({
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const interval =
-    [(hours || 0) === 0 ? "" : `${hours} ч`, (minutes || 0) === 0 && hours ? "" : `${minutes} мин`]
-      .filter(Boolean)
-      .join(" ") || "1 мин";
+    !hours && !minutes
+      ? "1 мин"
+      : [hours ? `${hours} ч` : "", minutes ? `${minutes} мин` : ""]
+          .filter(Boolean)
+          .join(" ");
   return (
     <form
       className="panel padded settings-panel"

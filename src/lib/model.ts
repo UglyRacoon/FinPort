@@ -55,6 +55,8 @@ export type OpItem = {
   amount: number;
   fee: number;
   currency: string;
+  /** false — движение денег внутри счёта (расчёт по сделке, комиссия, налог). */
+  external?: boolean;
 };
 /** Границы периода графика и сумма пополнений внутри него. */
 export type PeriodMeta = {
@@ -80,7 +82,11 @@ export type IncomeItem = {
   ticker: string;
   type: string;
   amount: number;
+  /** Сумма в рублях по курсу ЦБ на дату выплаты. */
+  amountRub?: number;
   tax: number;
+  /** Налог в рублях: для валютных выплат отличается от суммы в валюте. */
+  taxRub?: number;
   currency: string;
 };
 export type Personal = {
@@ -119,6 +125,8 @@ export type Personal = {
     fees: number;
     invested: number;
     withdrawn: number;
+    /** Вложено минус выводы: то, что показывает карточка «Вложено». */
+    netInvested: number;
   };
   asof?: string;
   first?: string;
@@ -149,15 +157,34 @@ export const defaultGoal: Goal = {
   kind: "Стоимость портфеля",
   scenario: "С пополнениями",
 };
+/* Ключ устройства выдаёт сервер: он приходит в разметке страницы, из ссылки
+   (?key=…) или через /api/device с локального адреса. Свой ключ не
+   генерируем — сервер принимает только выданный. */
 export function key() {
-  let x = localStorage.getItem("pf_device_key");
-  if (!x) {
-    x = Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
-      n.toString(16).padStart(2, "0"),
-    ).join("");
-    localStorage.setItem("pf_device_key", x);
+  let x = localStorage.getItem("pf_device_key") || "";
+  if (x) return x;
+  const injected = (globalThis as { __PF_DEVICE_KEY__?: string })
+    .__PF_DEVICE_KEY__;
+  if (injected) x = injected;
+  if (!x && typeof location !== "undefined") {
+    x = new URL(location.href).searchParams.get("key") || "";
   }
+  if (x) localStorage.setItem("pf_device_key", x);
   return x;
+}
+
+/** Догружает ключ с сервера, если страница открыта без него (локально). */
+export async function ensureKey() {
+  if (key()) return;
+  try {
+    const r = await fetch("/api/device");
+    if (r.ok) {
+      const d = await r.json();
+      if (d.key) localStorage.setItem("pf_device_key", d.key);
+    }
+  } catch {
+    /* сервер недоступен — ошибка покажется при загрузке данных */
+  }
 }
 export const headers = () => ({
   "Content-Type": "application/json",
@@ -216,16 +243,21 @@ export function forecast(total: number, g: Goal) {
   }
   return { attained, years };
 }
+/** Торговых дней в году: на них нормируются риск-метрики. */
+const TRADING_DAYS = 252;
+
 export function risk(series: number[], rf: number) {
   const r = series.slice(1).map((v, i) => v / series[i] - 1);
   const avg = r.reduce((a, b) => a + b, 0) / r.length;
+  /* Масштаб годовой, а не «на длину окна»: иначе короткая история
+     занижает волатильность, а Шарп уезжает. */
   const vol =
     Math.sqrt(
       r.reduce((s, n) => s + (n - avg) ** 2, 0) / Math.max(r.length - 1, 1),
-    ) * Math.sqrt(r.length);
+    ) * Math.sqrt(TRADING_DAYS);
   const down =
     Math.sqrt(r.reduce((s, n) => s + Math.min(n, 0) ** 2, 0) / r.length) *
-    Math.sqrt(r.length);
+    Math.sqrt(TRADING_DAYS);
   let peak = series[0],
     dd = 0;
   for (const v of series) {
@@ -235,7 +267,7 @@ export function risk(series: number[], rf: number) {
   return {
     vol: vol * 100,
     dd: dd * 100,
-    sharpe: vol ? (avg * r.length - rf / 100) / vol : 0,
-    sortino: down ? (avg * r.length - rf / 100) / down : 0,
+    sharpe: vol ? (avg * TRADING_DAYS - rf / 100) / vol : 0,
+    sortino: down ? (avg * TRADING_DAYS - rf / 100) / down : 0,
   };
 }

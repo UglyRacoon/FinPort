@@ -9,13 +9,21 @@ const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 export const holdingsValue = (holdings: Asset[] = []) =>
   round(sum(holdings.map((h) => h.value)));
 
+/** Внешнее ли движение: пополнение или вывод денег инвестора.
+ *  Расчёты по сделкам, комиссии и налоги тоже двигают кэш, но вложенный
+ *  капитал не меняют — иначе прибыль и XIRR считаются по фиктивным потокам. */
+const isExternal = (o: OpItem) => o.external !== false;
+
 /** Вложено = все пополнения минус все выводы с брокерского счёта.
  *  В журнале у пополнения сумма положительная, у вывода — отрицательная. */
 export const netInvested = (ops: OpItem[] = []) =>
   round(
     sum(
       ops
-        .filter((o) => o.type === "Пополнение" || o.type === "Вывод")
+        .filter(
+          (o) =>
+            (o.type === "Пополнение" || o.type === "Вывод") && isExternal(o),
+        )
         .map((o) => (Number.isFinite(o.amount) ? o.amount : 0)),
     ),
   );
@@ -25,6 +33,7 @@ export function flowsFrom(ops: OpItem[] = []): Flow[] {
   const out: Flow[] = [];
   for (const o of ops) {
     if (o.type !== "Пополнение" && o.type !== "Вывод") continue;
+    if (!isExternal(o)) continue;
     const v = Math.abs(o.amount || 0);
     if (v <= 0.004) continue;
     out.push({ date: o.date, amount: o.type === "Пополнение" ? -v : v });
@@ -109,17 +118,6 @@ export function annualizedOrPeriod(
   return { value: rate, basis: "annual" };
 }
 
-/** Изменение стоимости за период без пополнений и выводов. */
-export function periodChange(
-  series: number[] = [],
-  flow = 0,
-): { amount: number; pct: number | null; base: number } {
-  if (series.length < 2) return { amount: 0, pct: null, base: 0 };
-  const base = series[0];
-  const amount = round(series[series.length - 1] - base - flow);
-  return { amount, pct: base > 0 ? (amount / base) * 100 : null, base };
-}
-
 /** Пассивный доход: только регулярные выплаты за будущие 12 месяцев. */
 export function passiveIncome(
   future: FuturePayment[] = [],
@@ -158,8 +156,10 @@ export function receivedLastYear(
     if (!["Дивиденды", "Купон"].includes(i.type)) continue;
     const t = Date.parse(i.date + "T12:00:00Z");
     if (!(t >= from.getTime() && t <= to)) continue;
-    gross += i.amount;
-    net += i.amount - i.tax;
+    /* amountRub/taxRub считает импортёр по курсу ЦБ: складывать доллары
+       и юани как рубли нельзя. */
+    gross += i.amountRub ?? i.amount;
+    net += (i.amountRub ?? i.amount) - (i.taxRub ?? i.tax);
     count++;
   }
   return { gross: round(gross), net: round(net), count };

@@ -1,5 +1,6 @@
 /** Проверка сохранения: изменение в UI → FinPort.store.json → повторный запуск. */
 import { chromium } from "playwright-core";
+import { auth, api, deviceKey } from "./api.mjs";
 import { existsSync, readFileSync } from "node:fs";
 
 const BASE = process.argv[2] || "http://127.0.0.1:8787";
@@ -7,19 +8,27 @@ const EXE =
   process.env.CHROME ||
   (process.env.LOCALAPPDATA || process.env.HOME || "") +
     "/ms-playwright/chromium-1208/chrome-win64/chrome.exe";
-const STORE = "dist/FinPort.store.json";
+const STORE = "FinPort.store.json";
 
 const browser = await chromium.launch({ executablePath: EXE, headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 const say = (ok, msg) => console.log(`${ok ? "  ok  " : " FAIL "} ${msg}`);
 
 // отклонение мусора
-const bad = await fetch(BASE + "/api/portfolio", {
+const bad = await api("/api/portfolio", {
   method: "PUT",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify([1, 2, 3]),
 });
 say(bad.status === 400, `PUT с массивом отклонён (${bad.status})`);
+
+/* Чистое состояние: если бумага уже в избранном, клик снимет отметку. */
+const snapshot = await (await api("/api/portfolio")).json();
+await api("/api/portfolio", {
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ ...snapshot.personal, favorites: [] }),
+});
 
 await page.goto(`${BASE}/#portfolio`, { waitUntil: "networkidle" });
 await page.waitForTimeout(400);

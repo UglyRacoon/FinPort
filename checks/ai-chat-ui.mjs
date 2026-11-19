@@ -1,5 +1,6 @@
 /** Проверка чата в интерфейсе на мок-провайдере + очистка. */
 import { chromium } from "playwright-core";
+import { auth, api, deviceKey } from "./api.mjs";
 const BASE = process.argv[2] || "http://127.0.0.1:8787";
 const MOCK = "http://127.0.0.1:8799/v1";
 const EXE =
@@ -8,7 +9,7 @@ const EXE =
     "/ms-playwright/chromium-1208/chrome-win64/chrome.exe";
 const say = (ok, m) => console.log(`${ok ? "  ok  " : " FAIL "} ${m}`);
 
-await fetch(BASE + "/api/ai/config", {
+await api("/api/ai/config", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ baseUrl: MOCK, model: "mock-model", apiKey: "test-key" }),
@@ -46,6 +47,6 @@ const after = await page.locator(".ai-msg").count();
 say(after > msgs, `после разбора сообщений: ${after}`);
 await page.screenshot({ path: "checks/shots/desktop-ai.png", fullPage: false });
 
-await fetch(BASE + "/api/ai/config", { method: "DELETE" });
+await api("/api/ai/config", { method: "DELETE" });
 console.log("ошибки:", errors.length ? errors.slice(0, 3) : "нет");
 await browser.close();
