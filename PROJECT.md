@@ -42,7 +42,7 @@
 | GET | `/api/dividends` | история и будущие дивиденды по бумагам |
 | GET/POST/DELETE | `/api/watchlist` | список наблюдения с ценами |
 | GET/POST | `/api/rebalance` | целевые доли и план докупки |
-| POST | `/api/tinvest/sync` | сделки из API (`GetOperationsByCursor`) |
+| POST | `/api/tinvest/sync` | сделки из API (`GetOperationsByCursor`) + состав и деньги из `GetPortfolio` |
 | POST | `/api/series/rebuild` | пересборка кривой стоимости из операций |
 | GET | `/api/export/xlsx` | Excel: позиции, операции, выплаты, налоги |
 | GET | `/api/export/csv`, `/api/export/backup` | CSV позиций и JSON-бэкап |

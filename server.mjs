@@ -535,24 +535,37 @@ async function moexHistory(secid, from, till = todayIso()) {
   let rows = [];
   for (const [engine, market, board] of boards) {
     try {
-      const url =
-        `${MOEX_API}/history/engines/${engine}/markets/${market}/boards/${board}/securities/${secid}.json` +
-        `?from=${from}&till=${till}&iss.meta=off&iss.only=history&history.columns=TRADEDATE,CLOSE,LEGALCLOSEPRICE`;
-      const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
-      if (!r.ok) continue;
-      const d = await r.json();
-      const cols = d.history?.columns || [];
-      const iDate = cols.indexOf("TRADEDATE");
-      const iClose = cols.indexOf("CLOSE");
-      const iLegal = cols.indexOf("LEGALCLOSEPRICE");
-      if (iDate < 0) continue;
-      rows = (d.history.data || [])
-        .map((row) => ({
-          date: row[iDate],
-          close: Number(row[iClose] ?? row[iLegal] ?? 0),
-        }))
-        .filter((x) => x.date && x.close > 0);
-      if (rows.length) break;
+      /* MOEX отдаёт максимум 100 строк на страницу: без пагинации кривая
+         обрывалась на середине периода. */
+      const acc = [];
+      let cursor = from;
+      for (let page = 0; page < 40; page++) {
+        const url =
+          `${MOEX_API}/history/engines/${engine}/markets/${market}/boards/${board}/securities/${secid}.json` +
+          `?from=${cursor}&till=${till}&iss.meta=off&iss.only=history&history.columns=TRADEDATE,CLOSE,LEGALCLOSEPRICE`;
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (!r.ok) break;
+        const d = await r.json();
+        const cols = d.history?.columns || [];
+        const iDate = cols.indexOf("TRADEDATE");
+        const iClose = cols.indexOf("CLOSE");
+        const iLegal = cols.indexOf("LEGALCLOSEPRICE");
+        if (iDate < 0) break;
+        const pageRows = d.history.data || [];
+        for (const row of pageRows) {
+          const close = Number(row[iClose] ?? row[iLegal] ?? 0);
+          if (row[iDate] && close > 0) acc.push({ date: row[iDate], close });
+        }
+        const last = pageRows.length ? pageRows[pageRows.length - 1][iDate] : "";
+        if (pageRows.length < 100 || !last || last >= till) break;
+        const next = new Date(Date.parse(last + "T12:00:00Z") + 86400e3).toISOString().slice(0, 10);
+        if (next <= cursor) break;
+        cursor = next;
+      }
+      if (acc.length) {
+        rows = acc;
+        break;
+      }
     } catch {
       /* следующая доска */
     }
@@ -588,6 +601,7 @@ async function imoexHistory(from) {
 
 /** Пересборка кривой стоимости из операций и истории котировок. */
 async function buildSeries(personal) {
+  const totalNow = (personal.holdings || []).reduce((acc, h) => acc + (Number(h.value) || 0), 0);
   const ops = [...(personal.ops || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const holdings = (personal.holdings || []).filter((h) => h.kind !== "Кэш" && h.ticker);
   if (!ops.length || !holdings.length) return null;
@@ -643,6 +657,11 @@ async function buildSeries(personal) {
     }
     prev = sum;
     adjusted.push(Math.round(twr * 1e4) / 1e4);
+  }
+  /* Правая точка обязана совпадать с суммой позиций: история могла начаться
+     позже счёта, и без сверки график и шапка расходятся. */
+  if (totalNow > 0 && curve.length) {
+    curve[curve.length - 1] = [curve[curve.length - 1][0], Math.round(totalNow * 100) / 100];
   }
   const windows = { "1Д": 2, "1Н": 6, "1М": 22, "1Г": 253, Все: Infinity };
   const series = {};
@@ -1052,16 +1071,16 @@ const TINVEST_OPS = {
   OPERATION_TYPE_DIVIDEND_TRANSFER: ["DIVIDEND", "Дивиденды"],
   OPERATION_TYPE_COUPON: ["DIVIDEND", "Купон"],
   OPERATION_TYPE_BOND_REPAYMENT: ["AMORTISATION", "Амортизация"],
-  OPERATION_TYPE_BOND_REPAYMENT_FULL: ["AMORTISATION", "Погашение"],
+  OPERATION_TYPE_BOND_REPAYMENT_FULL: ["REPAYMENT_FULL", "Погашение"],
   OPERATION_TYPE_INPUT: ["CASH_IN", "Пополнение"],
   OPERATION_TYPE_INPUT_SWIFT: ["CASH_IN", "Пополнение"],
   OPERATION_TYPE_OUTPUT: ["CASH_OUT", "Вывод"],
   OPERATION_TYPE_OUTPUT_SWIFT: ["CASH_OUT", "Вывод"],
-  OPERATION_TYPE_TAX: ["DIVIDEND", "Налог"],
-  OPERATION_TYPE_TAX_CORRECTION: ["DIVIDEND", "Налог"],
-  OPERATION_TYPE_BROKER_FEE: ["DIVIDEND", "Комиссия брокера"],
-  OPERATION_TYPE_SERVICE_FEE: ["DIVIDEND", "Комиссия"],
-  OPERATION_TYPE_MARGIN_FEE: ["DIVIDEND", "Комиссия"],
+  OPERATION_TYPE_TAX: ["TAX", "Налог"],
+  OPERATION_TYPE_TAX_CORRECTION: ["TAX", "Налог"],
+  OPERATION_TYPE_BROKER_FEE: ["FEE", "Комиссия брокера"],
+  OPERATION_TYPE_SERVICE_FEE: ["FEE", "Комиссия"],
+  OPERATION_TYPE_MARGIN_FEE: ["FEE", "Комиссия"],
 };
 const bondTickers = new Set();
 
@@ -1148,6 +1167,55 @@ async function rebuildAndSave(personal) {
   return next;
 }
 
+/** Привести состав к смыслу: облигации по тикеру, закрытые позиции — убрать. */
+function normalizeHoldings(personal) {
+  const holdings = (personal.holdings || [])
+    .map((h) => {
+      if (h.kind === "Кэш") return h;
+      const bond = isBondTicker(String(h.ticker || ""));
+      return bond && h.kind !== "Облигации"
+        ? { ...h, kind: "Облигации", sector: h.sector || "Облигации" }
+        : h;
+    })
+    .filter((h) => h.kind === "Кэш" || Math.abs(Number(h.quantity) || 0) > 1e-6)
+    .map((h) => (h.kind !== "Кэш" && Number(h.cost) < 0 ? { ...h, cost: 0 } : h));
+  return { ...personal, holdings };
+}
+
+/** Позиции и деньги прямо из брокерского портфеля — источник истины. */
+async function tinvestPortfolio(token) {
+  const list = await accounts(token);
+  const positions = new Map();
+  let cash = 0;
+  for (const acc of list) {
+    if (acc.status && !/OPEN/i.test(String(acc.status))) continue;
+    const p = await invest("OperationsService/GetPortfolio", { accountId: acc.id }, token);
+    for (const pos of p.positions || []) {
+      const qty = value(pos.quantity);
+      const type = String(pos.instrumentType || "").toLowerCase();
+      if (type === "currency") {
+        const cur = pos.currentPrice?.currency || "rub";
+        if (/rub/i.test(cur)) cash += qty;
+        continue;
+      }
+      let ticker = pos.ticker || "";
+      if (!ticker && pos.figi) ticker = await instrumentTicker(pos.figi, token);
+      if (!ticker || !qty) continue;
+      const kind = type === "bond" ? "Облигации" : type === "etf" ? "Фонды" : "Акции";
+      const prev = positions.get(ticker);
+      positions.set(ticker, {
+        ticker,
+        kind,
+        name: pos.instrumentType === "bond" ? pos.ticker : pos.ticker,
+        quantity: (prev?.quantity || 0) + qty,
+        price: value(pos.currentPrice) || prev?.price || 0,
+        figi: pos.figi,
+      });
+    }
+  }
+  return { positions, cash };
+}
+
 /** Загрузить операции из API и слить их в портфель без дублей. */
 async function syncTinvest(personal, days) {
   const { token } = tokenInfo();
@@ -1156,7 +1224,7 @@ async function syncTinvest(personal, days) {
   if (!fetched.length) return { added: 0, skipped: 0, personal };
   const existing = new Set((personal.ops || []).map(importKey));
   const fresh = fetched.filter((o) => !existing.has(importKey(o)));
-  const merged = fresh.length
+  let merged = fresh.length
     ? mergeImport(personal, fresh, { name: "Т-Инвестиции API", broker: "Т-Инвестиции" })
     : personal;
   const income = [...(personal.income || [])];
@@ -1178,8 +1246,68 @@ async function syncTinvest(personal, days) {
       note: "Т-Инвест API (после налога)",
     });
   }
-  const next = await rebuildAndSave({ ...merged, income, tinvestSync: new Date().toISOString() });
-  return { added: fresh.length, skipped: fetched.length - fresh.length, personal: next };
+  /* Пересчитываем позиции по живым котировкам: mergeImport считает стоимость
+     от цены покупки, а не от рынка. */
+  merged = normalizeHoldings(merged);
+  /* Состав и деньги берём из брокерского портфеля: так количество совпадает
+     с брокером даже после сплитов и погашений, а кэш — реальный остаток. */
+  try {
+    const broker = await tinvestPortfolio(token);
+    const byTicker = new Map((merged.holdings || []).map((h) => [h.ticker, h]));
+    const out = [];
+    for (const [ticker, pos] of broker.positions) {
+      const old = byTicker.get(ticker) || {
+        ticker,
+        name: ticker,
+        kind: pos.kind,
+        sector: pos.kind === "Облигации" ? "Облигации" : "Прочее",
+        quantity: 0,
+        value: 0,
+        cost: 0,
+        trend: [],
+      };
+      out.push({
+        ...old,
+        kind: pos.kind,
+        quantity: pos.quantity,
+        figi: pos.figi || old.figi,
+      });
+    }
+    const cashHolding = (merged.holdings || []).find((h) => h.ticker === "CASH");
+    out.push({
+      ticker: "CASH",
+      name: cashHolding?.name || "Денежные средства",
+      kind: "Кэш",
+      sector: "Кэш",
+      quantity: 1,
+      value: Math.round(broker.cash * 100) / 100,
+      cost: Math.round(broker.cash * 100) / 100,
+      trend: [],
+    });
+    merged = { ...merged, holdings: out };
+  } catch {
+    /* портфель недоступен — остаётся состав из операций */
+  }
+  let priced = merged;
+  try {
+    const prices = await moexQuotes(merged.holdings || []);
+    const map = new Map(prices.map((p) => [p.ticker, p]));
+    priced = {
+      ...merged,
+      holdings: (merged.holdings || []).map((h) => {
+        const p = map.get(h.ticker);
+        if (!p || h.kind === "Кэш") return h;
+        return { ...h, price: p.priceRub, nkd: p.nkd || 0, value: Math.round(h.quantity * p.priceRub * 100) / 100 };
+      }),
+    };
+  } catch {
+    priced = merged;
+  }
+  priced = { ...priced, mode: "imported", priceDate: new Date().toISOString(), priceSource: "MOEX ISS" };
+  const next = await rebuildAndSave({ ...priced, income, tinvestSync: new Date().toISOString() });
+  const types = {};
+  for (const o of fetched) types[o.ru || o.type] = (types[o.ru || o.type] || 0) + 1;
+  return { added: fresh.length, skipped: fetched.length - fresh.length, types, personal: next };
 }
 
 /** Ребалансировка: целевые доли и что докупить на сумму пополнения. */
@@ -1596,6 +1724,249 @@ const uiHtml = () => {
   }
 };
 
+/* Слияние импорта — на уровне модуля: его используют и API, и планировщик. */
+const IMPORT_TYPES = {
+  CASH_IN: "Пополнение",
+  CASH_OUT: "Вывод",
+  BUY: "Покупка",
+  SELL: "Продажа",
+  DIVIDEND: "Дивиденды",
+  AMORTISATION: "Амортизация",
+  SPLIT: "Дробление",
+  FEE: "Комиссия",
+  TAX: "Налог",
+  REPAYMENT_FULL: "Погашение",
+};
+
+const canonicalType = (type) =>
+  ({
+    Пополнение: "CASH_IN",
+    Вывод: "CASH_OUT",
+    Покупка: "BUY",
+    Продажа: "SELL",
+    Дивиденды: "DIVIDEND",
+    Купон: "DIVIDEND",
+    Амортизация: "AMORTISATION",
+    Дробление: "SPLIT",
+    Комиссия: "FEE",
+    Налог: "TAX",
+    Погашение: "REPAYMENT_FULL",
+  })[type] || type;
+
+const importKey = (o) => {
+  const type = canonicalType(o.type);
+  const cash = type === "CASH_IN" || type === "CASH_OUT";
+  /* У сделок сумма в ключ не берём: она зависит от комиссии и способа
+     расчёта, а сама операция определяется датой, бумагой, количеством и ценой.
+     У внешних движений (пополнение, вывод) не берём примечание: один и тот же
+     взнос приходит из отчётов разных брокеров с разными подписями. */
+  const trade = type === "BUY" || type === "SELL";
+  const byNote = cash && o.external === false;
+  return [
+    String(o.date || "").slice(0, 10),
+    type,
+    cash ? "" : String(o.ticker || "").toUpperCase(),
+    cash ? "" : Number(o.quantity || 0).toFixed(4),
+    cash ? "" : Number(o.price || 0).toFixed(4),
+    trade ? "" : Number(o.amount || 0).toFixed(2),
+    byNote ? String(o.note || "").slice(0, 40) : "",
+  ].join("|");
+};
+
+const round2 = (v) => Math.round(v * 100) / 100;
+
+/** Слияние новых операций: позиции, кэш, итоги. Возвращает новый портфель. */
+function mergeImport(personal, fresh, meta) {
+  const holdings = (personal.holdings || []).map((h) => ({ ...h }));
+  const byTicker = new Map(holdings.map((h) => [h.ticker, h]));
+  const ops = [...(personal.ops || [])];
+  let cashDelta = 0;
+
+  for (const o of fresh) {
+    const type = canonicalType(o.type);
+    const quantity = Number(o.quantity || 0);
+    const price = Number(o.price || 0);
+    const fee = Number(o.fee || 0);
+    const amount = Number(o.amount || 0);
+
+    /* Дробление и консолидация: количество умножается на коэффициент,
+       себестоимость и стоимость позиции не меняются. */
+    if (type === "SPLIT") {
+      const h = byTicker.get(o.ticker);
+      const ratio = Number(o.quantity) || 0;
+      if (h && ratio > 0 && h.quantity) {
+        h.quantity = Math.round(h.quantity * ratio * 1e6) / 1e6;
+      }
+      ops.push({
+        id: "imp-" + ops.length,
+        date: o.date,
+        type: IMPORT_TYPES[type],
+        ticker: o.ticker,
+        quantity: ratio,
+        price: 0,
+        amount: 0,
+        fee: 0,
+        currency: o.currency || "RUB",
+        external: false,
+        note: String(o.note || ""),
+      });
+      continue;
+    }
+
+    /* Полное погашение облигации: бумаги больше нет, деньги пришли. */
+    if (type === "REPAYMENT_FULL") {
+      const h = byTicker.get(o.ticker);
+      if (h) {
+        h.quantity = 0;
+        h.cost = 0;
+        h.value = 0;
+      }
+      ops.push({
+        id: "imp-" + ops.length,
+        date: o.date,
+        type: "Погашение",
+        ticker: o.ticker,
+        quantity: 0,
+        price: 0,
+        amount,
+        fee: 0,
+        currency: o.currency || "RUB",
+        external: false,
+        note: String(o.note || ""),
+      });
+      cashDelta += amount;
+      continue;
+    }
+
+    if (type === "BUY" || type === "SELL") {
+      let h = byTicker.get(o.ticker);
+      if (!h) {
+        const bond = isBondTicker(String(o.ticker || ""));
+        h = {
+          ticker: o.ticker,
+          name: String(o.note || o.ticker).slice(0, 60),
+          kind: bond ? "Облигации" : "Акции",
+          sector: bond ? "Облигации" : "Прочее",
+          quantity: 0,
+          value: 0,
+          cost: 0,
+          trend: [],
+        };
+        holdings.push(h);
+        byTicker.set(o.ticker, h);
+      }
+      const unit = h.quantity ? h.value / h.quantity : price;
+      if (type === "BUY") {
+        h.quantity += quantity;
+        h.cost += quantity * price + fee;
+      } else {
+        const share = h.quantity > 0 ? Math.min(1, quantity / h.quantity) : 0;
+        h.cost -= h.cost * share;
+        h.quantity -= quantity;
+      }
+      h.value = h.quantity * unit;
+      ops.push({
+        id: "imp-" + ops.length,
+        date: o.date,
+        type: IMPORT_TYPES[type],
+        ticker: o.ticker,
+        quantity,
+        price,
+        amount: type === "BUY" ? -(quantity * price + fee) : quantity * price - fee,
+        fee,
+        currency: o.currency || "RUB",
+        external: false,
+        note: String(o.note || ""),
+      });
+      continue;
+    }
+
+    cashDelta += amount;
+    const isIncomeType = type === "DIVIDEND" || type === "AMORTISATION";
+    ops.push({
+      id: "imp-" + ops.length,
+      date: o.date,
+      type:
+        type === "DIVIDEND"
+          ? /купон/i.test(String(o.note || ""))
+            ? "Купон"
+            : "Дивиденды"
+          : IMPORT_TYPES[type] || type,
+      ticker: o.ticker || "",
+      quantity: 0,
+      price: 0,
+      amount: isIncomeType ? amount : amount,
+      fee: 0,
+      currency: o.currency || "RUB",
+      external: o.external !== false,
+      note: String(o.note || ""),
+    });
+  }
+
+  if (cashDelta) {
+    let cash = byTicker.get("CASH");
+    if (!cash) {
+      cash = {
+        ticker: "CASH",
+        name: "Денежные средства",
+        kind: "Кэш",
+        sector: "Кэш",
+        quantity: 1,
+        value: 0,
+        cost: 0,
+        trend: [],
+      };
+      holdings.push(cash);
+      byTicker.set("CASH", cash);
+    }
+    cash.value = round2(cash.value + cashDelta);
+    cash.cost = cash.value;
+  }
+
+  /* Позиция закрыта (продана/погашена) — убираем её из состава: остаточная
+     себестоимость иначе висит в структуре как фантомный актив. */
+  for (let i = holdings.length - 1; i >= 0; i--) {
+    const h = holdings[i];
+    if (h.kind !== "Кэш" && Math.abs(Number(h.quantity) || 0) < 1e-6) {
+      holdings.splice(i, 1);
+      byTicker.delete(h.ticker);
+    } else if (h.kind !== "Кэш" && h.quantity > 0 && Number(h.cost) < 0) {
+      h.cost = 0;
+    }
+  }
+
+  const externalIn = ops
+    .filter((o) => o.type === "Пополнение" && o.external !== false)
+    .reduce((s, o) => s + (Number(o.amount) || 0), 0);
+  const externalOut = ops
+    .filter((o) => o.type === "Вывод" && o.external !== false)
+    .reduce((s, o) => s + Math.abs(Number(o.amount) || 0), 0);
+  const value = round2(holdings.reduce((s, h) => s + (Number(h.value) || 0), 0));
+
+  const totals = {
+    ...(personal.totals || {}),
+    value,
+    invested: round2(externalIn),
+    withdrawn: round2(externalOut),
+    netInvested: round2(externalIn - externalOut),
+  };
+
+  const reports = [
+    {
+      id: "rep-" + Date.now(),
+      name: meta?.name || "Отчёт брокера",
+      broker: meta?.broker || "",
+      date: new Date().toISOString(),
+      count: fresh.length,
+      added: fresh.length,
+    },
+    ...(personal.reports || []),
+  ].slice(0, 40);
+
+  return { ...personal, holdings, ops, totals, reports, priceSource: meta?.broker || personal.priceSource };
+}
+
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   const path = url.pathname;
@@ -1690,203 +2061,6 @@ const server = createServer(async (req, res) => {
 /* ------------------------------------------- импорт отчётов брокера ---- */
 /* Клиент разбирает файл у себя (там есть DOMParser и xlsx), а сервер
    проверяет дубликаты по сохранённому портфелю и сливает новые операции. */
-const IMPORT_TYPES = {
-  CASH_IN: "Пополнение",
-  CASH_OUT: "Вывод",
-  BUY: "Покупка",
-  SELL: "Продажа",
-  DIVIDEND: "Дивиденды",
-  AMORTISATION: "Амортизация",
-  SPLIT: "Дробление",
-};
-
-const canonicalType = (type) =>
-  ({
-    Пополнение: "CASH_IN",
-    Вывод: "CASH_OUT",
-    Покупка: "BUY",
-    Продажа: "SELL",
-    Дивиденды: "DIVIDEND",
-    Купон: "DIVIDEND",
-    Амортизация: "AMORTISATION",
-    Дробление: "SPLIT",
-  })[type] || type;
-
-const importKey = (o) => {
-  const type = canonicalType(o.type);
-  const cash = type === "CASH_IN" || type === "CASH_OUT";
-  /* У сделок сумма в ключ не берём: она зависит от комиссии и способа
-     расчёта, а сама операция определяется датой, бумагой, количеством и ценой.
-     У внешних движений (пополнение, вывод) не берём примечание: один и тот же
-     взнос приходит из отчётов разных брокеров с разными подписями. */
-  const trade = type === "BUY" || type === "SELL";
-  const byNote = cash && o.external === false;
-  return [
-    String(o.date || "").slice(0, 10),
-    type,
-    cash ? "" : String(o.ticker || "").toUpperCase(),
-    cash ? "" : Number(o.quantity || 0).toFixed(4),
-    cash ? "" : Number(o.price || 0).toFixed(4),
-    trade ? "" : Number(o.amount || 0).toFixed(2),
-    byNote ? String(o.note || "").slice(0, 40) : "",
-  ].join("|");
-};
-
-const round2 = (v) => Math.round(v * 100) / 100;
-
-/** Слияние новых операций: позиции, кэш, итоги. Возвращает новый портфель. */
-function mergeImport(personal, fresh, meta) {
-  const holdings = (personal.holdings || []).map((h) => ({ ...h }));
-  const byTicker = new Map(holdings.map((h) => [h.ticker, h]));
-  const ops = [...(personal.ops || [])];
-  let cashDelta = 0;
-
-  for (const o of fresh) {
-    const type = canonicalType(o.type);
-    const quantity = Number(o.quantity || 0);
-    const price = Number(o.price || 0);
-    const fee = Number(o.fee || 0);
-    const amount = Number(o.amount || 0);
-
-    /* Дробление и консолидация: количество умножается на коэффициент,
-       себестоимость и стоимость позиции не меняются. */
-    if (type === "SPLIT") {
-      const h = byTicker.get(o.ticker);
-      const ratio = Number(o.quantity) || 0;
-      if (h && ratio > 0 && h.quantity) {
-        h.quantity = Math.round(h.quantity * ratio * 1e6) / 1e6;
-      }
-      ops.push({
-        id: "imp-" + ops.length,
-        date: o.date,
-        type: IMPORT_TYPES[type],
-        ticker: o.ticker,
-        quantity: ratio,
-        price: 0,
-        amount: 0,
-        fee: 0,
-        currency: o.currency || "RUB",
-        external: false,
-        note: String(o.note || ""),
-      });
-      continue;
-    }
-
-    if (type === "BUY" || type === "SELL") {
-      let h = byTicker.get(o.ticker);
-      if (!h) {
-        h = {
-          ticker: o.ticker,
-          name: String(o.note || o.ticker).slice(0, 60),
-          kind: "Акции",
-          sector: "Прочее",
-          quantity: 0,
-          value: 0,
-          cost: 0,
-          trend: [],
-        };
-        holdings.push(h);
-        byTicker.set(o.ticker, h);
-      }
-      const unit = h.quantity ? h.value / h.quantity : price;
-      if (type === "BUY") {
-        h.quantity += quantity;
-        h.cost += quantity * price + fee;
-      } else {
-        const share = h.quantity > 0 ? Math.min(1, quantity / h.quantity) : 0;
-        h.cost -= h.cost * share;
-        h.quantity -= quantity;
-      }
-      h.value = h.quantity * unit;
-      ops.push({
-        id: "imp-" + ops.length,
-        date: o.date,
-        type: IMPORT_TYPES[type],
-        ticker: o.ticker,
-        quantity,
-        price,
-        amount: type === "BUY" ? -(quantity * price + fee) : quantity * price - fee,
-        fee,
-        currency: o.currency || "RUB",
-        external: false,
-        note: String(o.note || ""),
-      });
-      continue;
-    }
-
-    cashDelta += amount;
-    const isIncomeType = type === "DIVIDEND" || type === "AMORTISATION";
-    ops.push({
-      id: "imp-" + ops.length,
-      date: o.date,
-      type:
-        type === "DIVIDEND"
-          ? /купон/i.test(String(o.note || ""))
-            ? "Купон"
-            : "Дивиденды"
-          : IMPORT_TYPES[type] || type,
-      ticker: o.ticker || "",
-      quantity: 0,
-      price: 0,
-      amount: isIncomeType ? amount : amount,
-      fee: 0,
-      currency: o.currency || "RUB",
-      external: o.external !== false,
-      note: String(o.note || ""),
-    });
-  }
-
-  if (cashDelta) {
-    let cash = byTicker.get("CASH");
-    if (!cash) {
-      cash = {
-        ticker: "CASH",
-        name: "Денежные средства",
-        kind: "Кэш",
-        sector: "Кэш",
-        quantity: 1,
-        value: 0,
-        cost: 0,
-        trend: [],
-      };
-      holdings.push(cash);
-      byTicker.set("CASH", cash);
-    }
-    cash.value = round2(cash.value + cashDelta);
-    cash.cost = cash.value;
-  }
-
-  const externalIn = ops
-    .filter((o) => o.type === "Пополнение" && o.external !== false)
-    .reduce((s, o) => s + (Number(o.amount) || 0), 0);
-  const externalOut = ops
-    .filter((o) => o.type === "Вывод" && o.external !== false)
-    .reduce((s, o) => s + Math.abs(Number(o.amount) || 0), 0);
-  const value = round2(holdings.reduce((s, h) => s + (Number(h.value) || 0), 0));
-
-  const totals = {
-    ...(personal.totals || {}),
-    value,
-    invested: round2(externalIn),
-    withdrawn: round2(externalOut),
-    netInvested: round2(externalIn - externalOut),
-  };
-
-  const reports = [
-    {
-      id: "rep-" + Date.now(),
-      name: meta?.name || "Отчёт брокера",
-      broker: meta?.broker || "",
-      date: new Date().toISOString(),
-      count: fresh.length,
-      added: fresh.length,
-    },
-    ...(personal.reports || []),
-  ].slice(0, 40);
-
-  return { ...personal, holdings, ops, totals, reports, priceSource: meta?.broker || personal.priceSource };
-}
-
     if (path === "/api/import/preview" && req.method === "POST") {
       const body = await readBody(req);
       const incoming = Array.isArray(body?.ops) ? body.ops : [];
