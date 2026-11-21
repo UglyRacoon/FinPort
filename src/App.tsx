@@ -326,7 +326,8 @@ function App() {
       { id: string; name: string; icon: string; description?: string; total: number; positions: number }[]
     >([]),
     [activeId, setActiveId] = useState(""),
-    [newPort, setNewPort] = useState({ name: "", icon: "🚀", description: "" });
+    [newPort, setNewPort] = useState({ name: "", icon: "🚀", description: "" }),
+    [upcoming, setUpcoming] = useState<EventItem[]>([]);
   const load = useCallback(async () => {
     setLoadError("");
     try {
@@ -339,6 +340,37 @@ function App() {
       if (!d.demo?.holdings) throw Error();
       setDemo(d.demo);
       setPersonal(d.personal);
+      try {
+        const u = await fetch("/api/upcoming?days=365", { headers: headers() });
+        if (u.ok) {
+          const ud = await u.json();
+          setUpcoming(
+            (ud.items || []).map(
+              (x: {
+                id: string;
+                ticker: string;
+                title: string;
+                type: string;
+                date: string;
+                amount: number;
+              }) => ({
+                id: x.id,
+                ticker: x.ticker,
+                title: x.title,
+                type: x.type,
+                date: x.date,
+                amount: x.amount,
+                note:
+                  x.type === "Купон"
+                    ? "Купон по графику MOEX"
+                    : "Дивиденд по объявленной дате отсечки",
+              }),
+            ),
+          );
+        }
+      } catch {
+        setUpcoming([]);
+      }
       if (Array.isArray(d.portfolios)) setPortfolios(d.portfolios);
       if (d.activeId) setActiveId(d.activeId);
       localStorage.setItem("pf_cache", JSON.stringify(d));
@@ -888,10 +920,11 @@ function App() {
         <main>
           <div className="page-heading">
             <div>
-              <div className="eyebrow">
-                <span className="eyebrow-line" />
-                РАБОЧИЙ СТОЛ {isDemo && <span className="demo-label"><i/>ДЕМО</span>}
-              </div>
+              {isDemo && (
+                <span className="demo-label">
+                  <i /> ДЕМО
+                </span>
+              )}
               <h1>
                 {page === "events" && !isDemo ? "История выплат" : names[page]}
               </h1>
@@ -1757,9 +1790,15 @@ function App() {
           </div>
           <div className="asset-total">
             {rub(selected.value)}
-            <span className="positive">
-              {pct((selected.value / selected.cost - 1) * 100)}
-            </span>
+            {selected.cost > 0 && (
+              <span
+                className={
+                  selected.value - selected.cost >= 0 ? "positive" : "negative"
+                }
+              >
+                {pct((selected.value / selected.cost - 1) * 100)}
+              </span>
+            )}
           </div>
           {selected.trend.length > 1 && (
             <div className="asset-detail-chart">
@@ -1796,11 +1835,11 @@ function App() {
               <b>{v}</b>
             </div>
           ))}
-          <h3 className="subhead">Ожидаемые выплаты</h3>
-          {events.some((e) => e.ticker === selected.ticker) ? (
-            events
+          <h3 className="subhead">Ближайшие выплаты</h3>
+          {upcoming.filter((e) => e.ticker === selected.ticker).length ? (
+            upcoming
               .filter((e) => e.ticker === selected.ticker)
-              .slice(0, 2)
+              .slice(0, 3)
               .map((e) => (
                 <EventRow
                   key={e.id}
@@ -1809,7 +1848,9 @@ function App() {
                 />
               ))
           ) : (
-            <p className="muted small-text">Объявленных выплат нет.</p>
+            <p className="muted small-text">
+              Объявленных будущих выплат нет — ближайшая дата ещё не назначена.
+            </p>
           )}
         </Modal>
       )}

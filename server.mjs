@@ -1102,6 +1102,30 @@ async function dividendsFor(holding, token) {
   return rows;
 }
 
+/* Купоны облигации по графику MOEX: нужны для будущих выплат. */
+const couponCache = new Map();
+async function moexFutureCoupons(ticker) {
+  const hit = couponCache.get(ticker);
+  if (hit && Date.now() - hit.at < 12 * 3600e3) return hit.rows;
+  try {
+    const u = `https://iss.moex.com/iss/securities/${encodeURIComponent(ticker)}/bondization.json?iss.meta=off&iss.only=coupons`;
+    const r = await fetch(u, { signal: AbortSignal.timeout(12000) });
+    if (!r.ok) return hit?.rows || [];
+    const j = await r.json();
+    const cols = j?.coupons?.columns || [];
+    const rows = (j?.coupons?.data || [])
+      .map((row) => ({
+        date: String(row[cols.indexOf("coupondate")] || "").slice(0, 10),
+        value: Number(row[cols.indexOf("value_rub")] ?? row[cols.indexOf("value")] ?? 0),
+      }))
+      .filter((x) => x.date && x.value > 0);
+    couponCache.set(ticker, { at: Date.now(), rows });
+    return rows;
+  } catch {
+    return hit?.rows || [];
+  }
+}
+
 /* --------------- дивиденды по тикеру со smart-lab (история + план) --- */
 const slTickerCache = new Map();
 async function smartlabTickerDividends(ticker) {
@@ -2640,6 +2664,59 @@ const server = createServer(async (req, res) => {
         items.push({ ticker: h.ticker, name: h.name, rows: await dividendsFor(h, token) });
       }
       return json(res, 200, { ok: true, configured: !!token, items });
+    }
+
+    if (path === "/api/upcoming") {
+      const personal = hydrate();
+      const { token } = tokenInfo();
+      const today = new Date().toISOString().slice(0, 10);
+      const days = Math.min(Number(url.searchParams.get("days")) || 365, 730);
+      const until = new Date(Date.now() + days * 864e5).toISOString().slice(0, 10);
+      const items = [];
+      for (const h of personal.holdings || []) {
+        const qty = Number(h.quantity) || 0;
+        if (!qty || h.kind === "Кэш") continue;
+        if (h.kind === "Облигации") {
+          for (const c of await moexFutureCoupons(h.ticker)) {
+            if (c.date < today || c.date > until) continue;
+            items.push({
+              id: "c-" + h.ticker + "-" + c.date,
+              ticker: h.ticker,
+              title: h.name,
+              type: "Купон",
+              date: c.date,
+              amount: Math.round(c.value * qty * 100) / 100,
+              perUnit: c.value,
+              source: "MOEX",
+            });
+          }
+        } else {
+          for (const d of await dividendsFor(h, token)) {
+            const rec = d.record || d.payment;
+            if (!rec || rec < today || rec > until) continue;
+            const per = Number(d.amountNet || d.amount || 0);
+            items.push({
+              id: "d-" + h.ticker + "-" + rec,
+              ticker: h.ticker,
+              title: h.name,
+              type: "Дивиденд",
+              date: rec,
+              payment: d.payment || null,
+              amount: Math.round(per * qty * 100) / 100,
+              perUnit: per,
+              source: d.source || "",
+            });
+          }
+        }
+      }
+      items.sort((a, b) => a.date.localeCompare(b.date));
+      return json(res, 200, {
+        ok: true,
+        asof: today,
+        until,
+        total: Math.round(items.reduce((s, x) => s + x.amount, 0) * 100) / 100,
+        items,
+      });
     }
 
     if (path === "/api/watchlist") {

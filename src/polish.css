@@ -20,7 +20,7 @@
     U+2212, U+2215, U+FEFF, U+FFFD;
 }
 :root {
-  font-family: "Portfolio Inter", Inter, Arial, sans-serif;
+  font-family: "Portfolio Inter", Inter, system-ui, sans-serif;
 }
 .brand {
   font-weight: 640;
@@ -43,7 +43,8 @@
     linear-gradient(125deg, #192130, #141c29);
 }
 .nav-link.selected {
-  box-shadow: inset 2px 0 0 #7c9fe5;
+  border: 1px solid #3d5580;
+  background: #202c42;
 }
 .balance {
   background:
@@ -89,7 +90,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.6px;
   color: #acb8d0;
   border: 1px solid #343d51;
@@ -113,7 +114,7 @@
   );
 }
 .date-tile span {
-  font-size: 8px;
+  font-size: 11px;
 }
 .asset-name .yandex b {
   font-family: Arial, sans-serif;
@@ -136,7 +137,7 @@
   font-size: 13px;
 }
 .periods button {
-  font-size: 10px;
+  font-size: 11px;
 }
 .legend > div,
 .legend b {
@@ -190,7 +191,7 @@
 }
 .y-axis,
 .x-axis {
-  font-size: 9.5px;
+  font-size: 11px;
 }
 .y-axis {
   padding-left: 0;
@@ -203,7 +204,7 @@
   background: #2b263b;
   border: 1px solid #40364b;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   padding: 3px 7px;
 }
 @media (min-width: 1241px) {
@@ -221,7 +222,7 @@
     font-size: 14px;
   }
   .asset-name small {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .asset-icon {
     width: 35px;
@@ -235,10 +236,10 @@
   }
   .x-axis,
   .y-axis {
-    font-size: 10px;
+    font-size: 11px;
   }
   .table-labels {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .donut-wrap {
     width: 185px;
@@ -278,10 +279,10 @@
     font-size: 17px;
   }
   .event-name small {
-    font-size: 10px;
+    font-size: 11px;
   }
   .nav-section-label {
-    font-size: 8.5px;
+    font-size: 11px;
   }
   .goal-card .panel-head h2 {
     font-size: 14px;
@@ -292,14 +293,14 @@
 }
 @media (min-width: 701px) and (max-width: 1100px) {
   .quick small {
-    font-size: 9px;
+    font-size: 11px;
   }
   .quick b {
     font-size: 11.5px;
   }
   .legend > div,
   .legend b {
-    font-size: 10px;
+    font-size: 11px;
   }
   .val,
   .asset-name b {
@@ -307,7 +308,7 @@
   }
   .yield,
   .event-money {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .event-name b {
     font-size: 11px;
@@ -316,10 +317,10 @@
     font-size: 11px;
   }
   .event-name small {
-    font-size: 9px;
+    font-size: 11px;
   }
   .balance .periods button {
-    font-size: 9px;
+    font-size: 11px;
   }
   .donut-wrap {
     width: 155px;
@@ -344,24 +345,24 @@
     padding: 2px;
   }
   .periods button {
-    font-size: 9px;
+    font-size: 11px;
   }
   .quick {
     gap: 8px;
   }
   .quick b {
-    font-size: 9.8px;
+    font-size: 11px;
   }
   .balance-change .change-amount,
   .change-percent {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .balance .chart-area {
     margin-top: 17px;
   }
   .x-axis,
   .y-axis {
-    font-size: 8.2px;
+    font-size: 11px;
   }
   .balance-number {
     font-size: 35px;
@@ -395,14 +396,14 @@
     font-size: 12.6px;
   }
   .asset-table .asset-name small {
-    font-size: 9.5px;
+    font-size: 11px;
   }
   .asset-table .val {
     font-size: 12px;
     font-weight: 570;
   }
   .asset-table .yield {
-    font-size: 10.4px;
+    font-size: 11px;
   }
   .asset-table .spark {
     width: 50px;
@@ -428,11 +429,11 @@
     font-size: 11.5px;
   }
   .eyebrow {
-    font-size: 7.5px;
+    font-size: 11px;
     gap: 5px;
   }
   .demo-label {
-    font-size: 7px;
+    font-size: 11px;
   }
   .topbar .mobile-brand {
     font-weight: 630;
@@ -483,7 +484,7 @@
   border-bottom: 1px solid var(--border, #28303f);
 }
 .income-month span {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 1.2px;
   text-transform: uppercase;
   color: var(--muted, #8993a6);
@@ -508,7 +509,7 @@
     padding-bottom: 6px;
   }
   .income-month span {
-    font-size: 9px;
+    font-size: 11px;
   }
   .income-month b {
     font-size: 11px;
@@ -685,7 +686,7 @@
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-end;
-  font-size: 9px;
+  font-size: 11px;
   color: #7d8798;
   padding-bottom: 26px;
 }
@@ -742,7 +743,7 @@
   width: 74px;
   transform: translateX(-50%) rotate(-38deg);
   transform-origin: top center;
-  font-size: 9px;
+  font-size: 11px;
   color: #8e99ab;
   text-align: right;
   white-space: nowrap;
@@ -828,7 +829,7 @@
 .metric-hint {
   display: block;
   margin-top: 3px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.4;
 }
 
@@ -857,7 +858,7 @@
     font-size: 11px;
   }
   .kpi-line {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .tip-bubble {
     width: 210px;
@@ -881,36 +882,36 @@
   .chart-legend {
     width: 100%;
     margin-left: 0;
-    font-size: 10px;
+    font-size: 11px;
   }
   .bars {
     height: 165px;
     grid-template-columns: 38px minmax(0, 1fr);
   }
   .bars-axis {
-    font-size: 8px;
+    font-size: 11px;
   }
   .bar {
     width: 22px;
   }
   .bar-label {
     width: 62px;
-    font-size: 8.5px;
+    font-size: 11px;
   }
   .bar-tip {
-    font-size: 10px;
+    font-size: 11px;
     min-width: 118px;
     padding: 8px 9px;
   }
   .segmented button {
     padding: 4px 8px;
-    font-size: 10px;
+    font-size: 11px;
   }
   .goal-remaining {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .metric-sub {
-    font-size: 9.5px;
+    font-size: 11px;
   }
   .metric-hint {
     display: none;
@@ -935,7 +936,7 @@
   transform: rotate(-62deg);
   transform-origin: right top;
   text-align: right;
-  font-size: 8.5px;
+  font-size: 11px;
   color: #8e99ab;
 }
 @media (max-width: 700px) {
@@ -950,7 +951,7 @@
   }
   .bar-label {
     width: 88px;
-    font-size: 8px;
+    font-size: 11px;
   }
 }
 
@@ -966,7 +967,7 @@
 }
 .bar-label {
   width: 66px;
-  font-size: 8px;
+  font-size: 11px;
 }
 @media (max-width: 700px) {
   .bars {
@@ -980,7 +981,7 @@
   }
   .bar-label {
     width: 58px;
-    font-size: 7.5px;
+    font-size: 11px;
   }
 }
 
@@ -1072,7 +1073,7 @@
   border-color: #35466a;
 }
 .ai-who {
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 1px;
   text-transform: uppercase;
   color: #8d99ad;
@@ -1218,7 +1219,7 @@
   white-space: nowrap;
 }
 .chart-marker span {
-  font-size: 8.5px;
+  font-size: 11px;
   letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9aa5b8;
@@ -1233,10 +1234,10 @@
     padding: 2px 5px;
   }
   .chart-marker span {
-    font-size: 7.5px;
+    font-size: 11px;
   }
   .chart-marker b {
-    font-size: 10px;
+    font-size: 11px;
   }
 }
 
@@ -1316,7 +1317,7 @@
   flex: 1 1 0;
   min-width: 0;
   text-align: center;
-  font-size: 8.5px;
+  font-size: 11px;
   color: #7d8798;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1331,7 +1332,7 @@
     gap: 3px;
   }
   .mb-axis span {
-    font-size: 7.5px;
+    font-size: 11px;
   }
 }
 
@@ -1456,7 +1457,7 @@
   text-align: left;
   font-weight: 500;
   color: #8d99ad;
-  font-size: 10.5px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
   padding: 6px 8px;
@@ -1512,17 +1513,17 @@
   background: #141b27d9;
   border: 1px solid #2c364a;
   box-shadow: none;
-  font-size: 9.5px;
+  font-size: 11px;
   color: #b9c2d4;
 }
 .chart-marker span {
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0;
   text-transform: none;
   color: #8d97a9;
 }
 .chart-marker b {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 560;
   color: #cdbdf0;
 }
@@ -1568,7 +1569,7 @@
   border-radius: 6px;
   background: #232c3d;
   color: #94a0b4;
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .tabs button.active .tab-count {

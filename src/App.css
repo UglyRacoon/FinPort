@@ -46,13 +46,13 @@
 .eyebrow {
   font-weight: 620;
   letter-spacing: 1.65px;
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
-  color: #748095;
+  color: #96a2b6;
 }
 .nav-section-label {
   padding: 0 12px 13px;
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 1.28px;
 }
 .sidebar nav {
@@ -125,7 +125,7 @@
   height: 32px;
   display: grid;
   place-items: center;
-  font-family: Arial, sans-serif;
+  font-family: "Portfolio Inter", system-ui, sans-serif;
   font-size: 23px;
   font-weight: 950;
   line-height: 1;
@@ -144,7 +144,7 @@
   align-items: center;
   gap: 5px;
   margin-top: 4px;
-  font-size: 10px;
+  font-size: 11px;
   color: #9ba4b6;
 }
 .source-card small i,
@@ -173,7 +173,7 @@
   align-items: center;
   gap: 7px;
   padding: 18px 7px 20px;
-  font-size: 10px;
+  font-size: 11px;
   color: #818c9e;
 }
 .sidebar-foot svg {
@@ -258,9 +258,9 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: linear-gradient(140deg, #768eaf, #4a526f 52%, #786c82);
+  background: #46577a;
   border: 1px solid #788198;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.5px;
 }
@@ -286,7 +286,7 @@
   align-items: center;
   gap: 7px;
   color: #97a4ba;
-  font-size: 9px;
+  font-size: 11px;
   margin-bottom: 9px;
   letter-spacing: 1.8px;
 }
@@ -414,7 +414,7 @@ h1 {
   border: 1px solid #333c4d80;
 }
 .periods button {
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 17px;
   padding: 1px 6px;
   border-radius: 4px;
@@ -468,7 +468,7 @@ h1 {
   color: var(--muted);
 }
 .tiny {
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .chart-area {
   position: relative;
@@ -494,7 +494,7 @@ h1 {
   flex-direction: column;
   justify-content: space-between;
   padding: 2px 0 1px;
-  font-size: 9px;
+  font-size: 11px;
   color: #8490a3;
   line-height: 13px;
   white-space: nowrap;
@@ -503,7 +503,7 @@ h1 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 9px;
+  font-size: 11px;
   color: #8a95a9;
 }
 .chart-tip {
@@ -513,7 +513,7 @@ h1 {
   background: #253248e8;
   border: 1px solid #505c71;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   padding: 5px 7px;
   pointer-events: none;
   white-space: nowrap;
@@ -570,7 +570,7 @@ h1 {
   line-height: 1.22;
 }
 .donut-center span {
-  font-size: 10.5px;
+  font-size: 11px;
   color: #9aa5b7;
 }
 .legend {
@@ -583,7 +583,7 @@ h1 {
   display: flex;
   gap: 7px;
   align-items: center;
-  font-size: 10.9px;
+  font-size: 11px;
   white-space: nowrap;
   color: #a6afbf;
 }
@@ -665,7 +665,7 @@ h1 {
 .quick small {
   display: block;
   color: #8995a9;
-  font-size: 10.5px;
+  font-size: 11px;
   margin-top: 3px;
   white-space: nowrap;
 }
@@ -681,7 +681,7 @@ h1 {
   padding-bottom: 17px;
 }
 .count {
-  font-size: 10px;
+  font-size: 11px;
   min-width: 20px;
   line-height: 19px;
   display: inline-block;
@@ -724,7 +724,7 @@ h1 {
 }
 .table-labels {
   color: #7f8ca1;
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 0 11px;
   border-bottom: 1px solid #2c3545;
 }
@@ -768,7 +768,7 @@ h1 {
 .event-name small,
 .list-line small,
 .toggle-row small {
-  font-size: 10px;
+  font-size: 11px;
   color: #8592a9;
   display: block;
   margin-top: 4px;
@@ -844,7 +844,7 @@ h1 {
   width: 100%;
   justify-content: center;
   color: #8c9bb4;
-  font-size: 10.5px;
+  font-size: 11px;
   background: #0e162225;
 }
 .table-foot svg:last-child {
@@ -895,7 +895,7 @@ h1 {
 .date-tile span {
   text-transform: uppercase;
   letter-spacing: 0.7px;
-  font-size: 7.5px;
+  font-size: 11px;
   line-height: 11px;
   font-weight: 600;
 }
@@ -906,7 +906,7 @@ h1 {
   font-size: 12px;
 }
 .event-name small {
-  font-size: 9.5px;
+  font-size: 11px;
   margin-top: 3px;
 }
 .event-name i {
@@ -923,7 +923,7 @@ h1 {
 .calendar-link {
   padding: 13px 20px;
   color: #a5b9e8;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .goal-card {
   background:
@@ -941,7 +941,7 @@ h1 {
   display: flex;
 }
 .goal-caption {
-  font-size: 10.5px;
+  font-size: 11px;
   color: #9ba7b9;
   margin: 0 18px 10px;
 }
@@ -969,7 +969,7 @@ h1 {
   justify-content: space-between;
   align-items: center;
   padding: 7px 18px 14px;
-  font-size: 10px;
+  font-size: 11px;
   color: #aeb8ca;
 }
 .goal-footer b {
@@ -982,7 +982,7 @@ footer {
   justify-content: space-between;
   gap: 12px;
   padding: 19px 2px 0;
-  font-size: 9.5px;
+  font-size: 11px;
   color: #718096;
 }
 footer > span {
@@ -1170,7 +1170,7 @@ label input {
   background: #263041;
   border: 1px solid #364153;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   padding: 4px 7px;
 }
 .calendar-tools,
@@ -1202,7 +1202,7 @@ label input {
 }
 .calendar-grid > b {
   color: #8593a9;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
 }
 .calendar-grid > span {
@@ -1406,7 +1406,7 @@ label input {
   min-height: 2px;
 }
 .forecast-bars span {
-  font-size: 10px;
+  font-size: 11px;
   position: absolute;
   bottom: -19px;
   left: 0;
@@ -1518,7 +1518,7 @@ label input {
 }
 .file-ok small {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   color: #99b2a6;
   margin-top: 3px;
 }
@@ -1639,7 +1639,7 @@ label input {
   display: block;
   padding: 6px 9px 8px;
   color: #939fb3;
-  font-size: 10px;
+  font-size: 11px;
 }
 .picker-menu button {
   display: flex;
@@ -1656,7 +1656,7 @@ label input {
 }
 .picker-menu button small {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   color: #92a2b9;
   margin-top: 3px;
 }
@@ -1797,7 +1797,7 @@ label input {
     font-size: 12px;
   }
   .quick small {
-    font-size: 9px;
+    font-size: 11px;
   }
   .quick-chevron {
     display: none;
@@ -1831,19 +1831,19 @@ label input {
     margin: 0 13px;
   }
   .event-name b {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .event-money {
-    font-size: 10px;
+    font-size: 11px;
   }
   .event-name small {
-    font-size: 8.8px;
+    font-size: 11px;
   }
   .date-tile {
     width: 32px;
   }
   .nav-section-label {
-    font-size: 8px;
+    font-size: 11px;
   }
   .donut-wrap {
     height: 155px;
@@ -1851,7 +1851,7 @@ label input {
     margin: 8px auto;
   }
   .table-labels {
-    font-size: 9px;
+    font-size: 11px;
   }
   .val {
     font-size: 12px;
@@ -1904,7 +1904,7 @@ label input {
   }
   .periods button {
     padding: 0 4px;
-    font-size: 9px;
+    font-size: 11px;
   }
   .over-label {
     font-size: 11px;
@@ -1912,10 +1912,10 @@ label input {
   .legend {
     margin: 0 13px 17px;
     gap: 10px;
-    font-size: 10px;
+    font-size: 11px;
   }
   .legend > div {
-    font-size: 10px;
+    font-size: 11px;
     gap: 4px;
   }
   .donut-wrap {
@@ -1937,7 +1937,7 @@ label input {
     font-size: 11px;
   }
   .quick small {
-    font-size: 9px;
+    font-size: 11px;
   }
   .quick-icon {
     height: 31px;
@@ -1965,7 +1965,7 @@ label input {
     font-size: 11px;
   }
   .event-money {
-    font-size: 10px;
+    font-size: 11px;
   }
   .event-row {
     gap: 6px;
@@ -1975,10 +1975,10 @@ label input {
     width: calc(100% - 22px);
   }
   .event-name b {
-    font-size: 10px;
+    font-size: 11px;
   }
   .event-name small {
-    font-size: 8.5px;
+    font-size: 11px;
   }
   .date-tile {
     width: 30px;
@@ -2056,7 +2056,7 @@ label input {
   .avatar {
     width: 27px;
     height: 27px;
-    font-size: 9px;
+    font-size: 11px;
   }
   .workspace main {
     padding: 21px 16px 92px;
@@ -2067,7 +2067,7 @@ label input {
     gap: 6px;
   }
   .eyebrow {
-    font-size: 8px;
+    font-size: 11px;
     letter-spacing: 1.55px;
     margin-bottom: 7px;
   }
@@ -2116,7 +2116,7 @@ label input {
     align-items: center;
   }
   .over-label {
-    font-size: 10.8px;
+    font-size: 11px;
     gap: 5px;
   }
   .eye svg {
@@ -2127,7 +2127,7 @@ label input {
   }
   .periods button {
     padding: 1px 5px;
-    font-size: 9px;
+    font-size: 11px;
   }
   .balance-number {
     font-size: 35px;
@@ -2139,11 +2139,11 @@ label input {
     gap: 7px;
   }
   .change-amount {
-    font-size: 10px;
+    font-size: 11px;
   }
   .change-percent,
   .tiny {
-    font-size: 10px;
+    font-size: 11px;
   }
   .chart-area {
     grid-template-columns: minmax(0, 1fr) 35px;
@@ -2153,7 +2153,7 @@ label input {
   }
   .y-axis,
   .x-axis {
-    font-size: 8px;
+    font-size: 11px;
   }
   .quick-actions {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2177,7 +2177,7 @@ label input {
     width: 17px;
   }
   .quick b {
-    font-size: 10px;
+    font-size: 11px;
     letter-spacing: -0.2px;
     font-weight: 550;
   }
@@ -2196,7 +2196,7 @@ label input {
     font-size: 15px;
   }
   .text-button {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .asset-table {
     padding: 0 13px;
@@ -2209,7 +2209,7 @@ label input {
     gap: 3px;
   }
   .table-labels {
-    font-size: 8px;
+    font-size: 11px;
     padding-bottom: 8px;
   }
   .asset-name {
@@ -2231,7 +2231,7 @@ label input {
     font-size: 11px;
   }
   .asset-name small {
-    font-size: 8.5px;
+    font-size: 11px;
     margin-top: 3px;
   }
   .spark {
@@ -2239,20 +2239,20 @@ label input {
     height: 24px;
   }
   .val {
-    font-size: 10.4px;
+    font-size: 11px;
   }
   .yield {
-    font-size: 10px;
+    font-size: 11px;
   }
   .security {
     min-height: 54px;
   }
   .table-foot {
-    font-size: 10px;
+    font-size: 11px;
     height: 35px;
   }
   .count {
-    font-size: 9px;
+    font-size: 11px;
     min-width: 17px;
     line-height: 16px;
   }
@@ -2282,7 +2282,7 @@ label input {
     align-items: center;
     flex-direction: column;
     gap: 4px;
-    font-size: 8.5px;
+    font-size: 11px;
     color: #8f9bb0;
     min-width: 49px;
   }
@@ -2315,7 +2315,7 @@ label input {
     gap: 3px;
   }
   footer {
-    font-size: 8px;
+    font-size: 11px;
     align-items: start;
     gap: 15px;
   }
@@ -2327,7 +2327,7 @@ label input {
     padding: 12px 10px;
   }
   .metric > span {
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1.5;
   }
   .metric > b {
@@ -2355,14 +2355,14 @@ label input {
     flex-basis: 100%;
   }
   .tools-row select {
-    font-size: 10px;
+    font-size: 11px;
     padding: 5px 8px;
   }
   .tabs {
     gap: 2px;
   }
   .tabs button {
-    font-size: 9.5px;
+    font-size: 11px;
     padding: 5px 7px;
   }
   .section-panel .primary,
@@ -2389,7 +2389,7 @@ label input {
     font-size: 12px;
   }
   .event-name small {
-    font-size: 10px;
+    font-size: 11px;
   }
   .event-money {
     font-size: 11px;
@@ -2398,7 +2398,7 @@ label input {
     padding: 0 0 12px;
   }
   .subtle-tag {
-    font-size: 8.5px;
+    font-size: 11px;
   }
   .list-line > strong {
     font-size: 11px;
@@ -2407,7 +2407,7 @@ label input {
     font-size: 12px;
   }
   .list-line small {
-    font-size: 9px;
+    font-size: 11px;
   }
   .toast {
     bottom: 77px;
@@ -2441,7 +2441,7 @@ label input {
     gap: 0 9px;
   }
   label {
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .goal-layout h2 {
     font-size: 18px;
@@ -2486,7 +2486,7 @@ label input {
     width: 36px;
   }
   .quick b {
-    font-size: 9px;
+    font-size: 11px;
   }
   .periods button {
     padding: 1px 4px;
@@ -2498,7 +2498,7 @@ label input {
     gap: 5px;
   }
   .table-labels {
-    font-size: 7.5px;
+    font-size: 11px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

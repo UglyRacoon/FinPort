@@ -803,3 +803,82 @@ main > * {
 main > .page-heading {
   margin-bottom: 0 !important;
 }
+
+/* Телефон (iQOO Neo и подобные, 360–393 px): пикер портфелей — нижний лист,
+   модалки не выходят за экран и не обрезают контент. */
+@media (max-width: 640px) {
+  .picker-menu {
+    position: fixed !important;
+    left: var(--sp-3);
+    right: var(--sp-3);
+    bottom: calc(var(--sp-3) + env(safe-area-inset-bottom, 0px));
+    top: auto !important;
+    width: auto;
+    min-width: 0;
+    max-height: min(70dvh, 520px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    z-index: 90;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35);
+  }
+  .backdrop {
+    padding: var(--sp-2) var(--sp-2) calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
+    align-items: flex-end;
+  }
+  .modal {
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding: var(--sp-4) var(--sp-4) calc(var(--sp-4) + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-head {
+    position: sticky;
+    top: calc(-1 * var(--sp-4));
+    z-index: 2;
+    margin: calc(-1 * var(--sp-4)) calc(-1 * var(--sp-4)) var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px; /* меньше 16 px Android/iOS зумит поле при фокусе */
+  }
+  .modal .primary.wide,
+  .modal .secondary.wide {
+    position: sticky;
+    bottom: 0;
+  }
+}
+
+/* Основной текст — не мельче 12,5 px, иначе на телефоне не читается. */
+main p,
+.modal-description,
+.metric span,
+.metric small,
+.metric em {
+  font-size: 12.5px;
+}
+
+/* Читаемость вспомогательного текста и placeholder'ов в тёмной теме. */
+:root {
+  --muted: #9aa5b8;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #9aa5b8;
+  opacity: 1;
+}
+.app {
+  --muted: #9aa5b8;
+}
+:root[data-theme="light"] .app {
+  --muted: #5d6672;
+}
+.notice,
+.notice span {
+  font-size: 12.5px;
+}
