@@ -814,7 +814,7 @@ function App() {
               onClick={() => navigate(p.id)}
               title={p.name}
             >
-              <p.icon />
+              {p.id !== "portfolio" && p.id !== "events" && <p.icon />}
               <span>{p.name}</span>
               {page === p.id && <i />}
             </button>
@@ -830,7 +830,7 @@ function App() {
               onClick={() => navigate(p.id)}
               title={p.name}
             >
-              <p.icon />
+              {p.id !== "portfolio" && p.id !== "events" && <p.icon />}
               <span>{p.name}</span>
             </button>
           ))}
@@ -1171,53 +1171,6 @@ function App() {
                     assets={assets}
                     onOpen={() => navigate("analytics")}
                   />
-                  <div className="quick-actions">
-                    {[
-                      {
-                        name: "Импорт отчёта",
-                        sub: "Загрузить файл",
-                        icon: Upload,
-                        cls: "blue",
-                        go: () => setModal("import"),
-                      },
-                      {
-                        name: "Аналитика",
-                        sub: "Разобрать портфель",
-                        icon: ChartNoAxesCombined,
-                        cls: "violet",
-                        go: () => navigate("analytics"),
-                      },
-                      {
-                        name: "Сделки",
-                        sub: "История операций",
-                        icon: ArrowLeftRight,
-                        cls: "green",
-                        go: () => navigate("trades"),
-                      },
-                      {
-                        name: "Отчёты",
-                        sub: "Документы и экспорт",
-                        icon: FileText,
-                        cls: "peach",
-                        go: () => navigate("reports"),
-                      },
-                    ].map((q) => (
-                      <button
-                        className={"quick " + q.cls}
-                        key={q.name}
-                        onClick={q.go}
-                      >
-                        <span className="quick-icon">
-                          <q.icon size={20} />
-                        </span>
-                        <span>
-                          <b>{q.name}</b>
-                          <small>{q.sub}</small>
-                        </span>
-                        <ChevronRight className="quick-chevron" size={15} />
-                      </button>
-                    ))}
-                  </div>
                   <div className="overview-lower">
                     <div className="right-stack">
                       <section className="panel events-card">
@@ -1257,29 +1210,11 @@ function App() {
               )}
               {page === "portfolio" && (
                 <>
-                  <div className="metric-strip">
-                    <Metric
-                      label="Текущая стоимость"
-                      value={rub(total)}
-                      hint="Активы и кэш по последним ценам"
-                    />
-                    <Metric
-                      label="Вложено"
-                      value={rub(invested)}
-                      hint="Все пополнения минус все выводы"
-                    />
-                    <Metric
-                      label="Прибыль за всё время"
-                      value={rub(profit)}
-                      positive={profit >= 0}
-                      hint="С начислениями, продажами, комиссиями и налогами"
-                      sub={
-                        "за торговый день " +
-                        (dayChange.amount >= 0 ? "+" : "−") +
-                        rub(Math.abs(dayChange.amount))
-                      }
-                    />
-                  </div>
+                  <Allocation
+                    assets={assets}
+                    large
+                    onOpen={() => navigate("analytics")}
+                  />
                   <section className="panel section-panel">
                     <div className="panel-head">
                       <h2>
@@ -1745,7 +1680,6 @@ function App() {
           className={page === "portfolio" ? "active" : ""}
           onClick={() => navigate("portfolio")}
         >
-          <Wallet />
           Портфель
         </button>
         <button className="mobile-import" onClick={() => setModal("import")}>
@@ -1758,7 +1692,6 @@ function App() {
           className={page === "events" ? "active" : ""}
           onClick={() => navigate("events")}
         >
-          <CalendarDays />
           Календарь
         </button>
         <button onClick={() => setMenu(!menu)}>

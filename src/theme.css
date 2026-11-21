@@ -1099,3 +1099,100 @@ textarea::placeholder {
 .balance-day {
   font-size: 12px;
 }
+
+/* KPI: значения на одной линии, без смещения. */
+.kpi {
+  justify-content: flex-start;
+}
+.kpi-label {
+  min-height: 32px;
+  align-items: flex-start;
+}
+.kpi > b,
+.kpi > small {
+  margin-left: 0;
+}
+.kpi > b {
+  margin-top: auto;
+}
+
+/* Пикер портфелей на телефоне — выдвижная панель слева. */
+@media (max-width: 640px) {
+  .picker-menu {
+    left: 0;
+    right: auto;
+    top: 0;
+    bottom: 0;
+    width: min(320px, 86vw);
+    max-height: none;
+    height: 100dvh;
+    border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+    padding: calc(var(--sp-4) + env(safe-area-inset-top, 0px)) var(--sp-3)
+      calc(var(--sp-3) + env(safe-area-inset-bottom, 0px));
+    animation: drawer-in 0.18s ease-out;
+  }
+  @keyframes drawer-in {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  /* Модалки — по центру экрана. */
+  .backdrop {
+    align-items: center;
+    padding: var(--sp-3);
+  }
+  .modal {
+    border-radius: var(--radius-lg);
+    max-height: calc(100dvh - 24px);
+    padding: var(--sp-4);
+  }
+  .modal-head {
+    top: calc(-1 * var(--sp-4));
+    margin: calc(-1 * var(--sp-4)) calc(-1 * var(--sp-4)) var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+  }
+}
+/* KPI: три строки фиксированной высоты — значения всегда на одной линии. */
+.kpi {
+  display: grid;
+  grid-template-rows: 32px auto 16px;
+  align-content: start;
+}
+.kpi > b {
+  margin-top: 0;
+}
+.kpi > small {
+  align-self: end;
+}
+.bottom-nav button {
+  min-height: 54px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 0;
+}
+.bottom-nav .mobile-import {
+  min-height: 54px;
+  height: 54px;
+  padding: 0;
+}
+.bottom-nav .mobile-import > span {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+}
+/* Кнопка действия: белый текст требует более тёмного акцента (WCAG AA). */
+.primary {
+  background: #3f66c4;
+  border-color: #3f66c4;
+}
+:root[data-theme="light"] .primary {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
