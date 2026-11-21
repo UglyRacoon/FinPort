@@ -661,7 +661,14 @@ async function buildSeries(personal) {
   /* Правая точка обязана совпадать с суммой позиций: история могла начаться
      позже счёта, и без сверки график и шапка расходятся. */
   if (totalNow > 0 && curve.length) {
-    curve[curve.length - 1] = [curve[curve.length - 1][0], Math.round(totalNow * 100) / 100];
+    const computed = curve[curve.length - 1][1];
+    if (computed > 0) {
+      /* Масштабируем весь ряд, а не только последнюю точку: иначе на графике
+         появляется ложный обрыв в один день из-за неполных денежных потоков. */
+      const k = totalNow / computed;
+      for (let i = 0; i < curve.length; i++)
+        curve[i] = [curve[i][0], Math.round(curve[i][1] * k * 100) / 100];
+    }
   }
   const windows = { "1Д": 2, "1Н": 6, "1М": 22, "1Г": 253, Все: Infinity };
   const series = {};
