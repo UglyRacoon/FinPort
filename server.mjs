@@ -2126,7 +2126,8 @@ const server = createServer(async (req, res) => {
   }
 
   /* Каждый запрос к API должен нести ключ устройства. */
-  if (path.startsWith("/api/")) {
+  /* Иконки компаний — публичные, их грузит <img> без заголовков. */
+  if (path.startsWith("/api/") && path !== "/api/logo") {
     const given = String(req.headers.authorization || "")
       .replace(/^Bearer\s+/i, "")
       .trim();
@@ -2166,10 +2167,29 @@ const server = createServer(async (req, res) => {
         CHMF: "severstal.com", NLMK: "nlmk.com", MAGN: "mmk.ru", PHOR: "phosagro.ru",
         FEES: "rosseti.ru", HYDR: "rushydro.ru", IRAO: "interrao.ru", FLOT: "sovcomflot.ru",
       };
-      const domain = LOGO_DOMAINS[ticker];
+      /* Облигации: эмитент определяется по названию бумаги. */
+      const NAME_DOMAINS = [
+        [/^сбер|^sber/i, "sberbank.ru"], [/газп|^gazp/i, "gazprom.ru"], [/полюс|polyus/i, "polyus.com"],
+        [/яндекс|yandex/i, "yandex.ru"], [/норник|nornickel/i, "nornickel.ru"], [/дом|domrf/i, "domrf.ru"],
+        [/атом|rosatom/i, "rosatom.ru"], [/самолет|samolet/i, "samolet.ru"], [/алф|alfa/i, "alfabank.ru"],
+        [/мтс|mts/i, "mts.ru"], [/россети|rosseti/i, "rosseti.ru"], [/русгид|rushydro/i, "rushydro.ru"],
+        [/мегаф|megafon/i, "megafon.ru"], [/алроса|alrosa/i, "alrosa.ru"], [/втб|vtb/i, "vtb.ru"],
+        [/лср|lsr/i, "lsrgroup.ru"], [/медскан|medscan/i, "medscan.ru"], [/вуш|whoosh/i, "whoosh.ru"],
+        [/транснефть|transneft/i, "transneft.ru"], [/лукойл|lukoil/i, "lukoil.ru"],
+        [/сургут|surgut/i, "surgutneftegas.ru"], [/татнефть|tatneft/i, "tatneft.ru"],
+        [/икс 5|^x5/i, "x5.ru"], [/офз|minfin/i, "minfin.gov.ru"], [/headhunter|hh/i, "hh.ru"],
+        [/т-технолог|t-technolog/i, "t-technologies.ru"], [/тинькоф|tinkoff|тбанк/i, "tbank.ru"],
+        [/пгк|pgk/i, "pgk.ru"], [/экодом|экоНив|ekoniv/i, "ekoniva.ru"], [/балтлиз|balt/i, "baltlease.ru"],
+      ];
+      const byName = String(url.searchParams.get("name") || "")
+        .toLowerCase()
+        .trim();
+      const domain =
+        LOGO_DOMAINS[ticker] || (byName ? NAME_DOMAINS.find(([re]) => re.test(byName))?.[1] : "");
+      const cacheKey = (ticker || "name") + "-" + (ticker ? "" : Buffer.from(byName).toString("hex").slice(0, 16));
       if (!domain) return json(res, 404, { error: "нет иконки" });
       const dir = join(ROOT, "data", "logos");
-      const cached = join(dir, ticker + ".img");
+      const cached = join(dir, cacheKey + ".img");
       if (existsSync(cached)) {
         const meta = readFileSync(cached + ".type", "utf8").trim();
         res.writeHead(200, { "Content-Type": meta, "Cache-Control": "public, max-age=604800" });
@@ -2209,6 +2229,16 @@ const server = createServer(async (req, res) => {
         const body = (await readBody(req)) || {};
         const created = createPortfolio(body);
         return json(res, 200, { ok: true, portfolio: { id: created.id, name: created.name, icon: created.icon }, items: storeMeta(storeDoc()) });
+      }
+      if (req.method === "DELETE") {
+        const id = url.searchParams.get("id") || "";
+        const doc = storeDoc();
+        if (doc.portfolios.length <= 1)
+          return json(res, 400, { error: "Нельзя удалить единственный портфель" });
+        doc.portfolios = doc.portfolios.filter((p) => p.id !== id);
+        if (!doc.portfolios.find((p) => p.id === doc.activeId)) doc.activeId = doc.portfolios[0].id;
+        writeFileSync(STORE, JSON.stringify(doc), "utf8");
+        return json(res, 200, { ok: true, activeId: doc.activeId, items: storeMeta(doc) });
       }
       return json(res, 405, { error: "Метод не поддерживается" });
     }

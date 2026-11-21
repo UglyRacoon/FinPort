@@ -716,3 +716,90 @@ table {
     flex: 1;
   }
 }
+
+/* Светлая тема: приглушённый текст из базовой тёмной палитры заменяем токеном. */
+:root[data-theme="light"] small,
+:root[data-theme="light"] .muted,
+:root[data-theme="light"] .subtle-tag,
+:root[data-theme="light"] .eyebrow,
+:root[data-theme="light"] .hint,
+:root[data-theme="light"] .note,
+:root[data-theme="light"] .page-heading p,
+:root[data-theme="light"] .panel p,
+:root[data-theme="light"] .metric span,
+:root[data-theme="light"] .metric small,
+:root[data-theme="light"] .metric em,
+:root[data-theme="light"] .panel-head small,
+:root[data-theme="light"] .brand small,
+:root[data-theme="light"] .brand-dot,
+:root[data-theme="light"] .nav-section-label,
+:root[data-theme="light"] .source-card small,
+:root[data-theme="light"] .account-select small,
+:root[data-theme="light"] .field-block,
+:root[data-theme="light"] .field-inline,
+:root[data-theme="light"] .goal-values label,
+:root[data-theme="light"] .goal-foot,
+:root[data-theme="light"] .picker-row small,
+:root[data-theme="light"] .picker-menu > small,
+:root[data-theme="light"] .div-head small,
+:root[data-theme="light"] .div-head em,
+:root[data-theme="light"] .div-head span,
+:root[data-theme="light"] .real-return span,
+:root[data-theme="light"] .mini-table td small,
+:root[data-theme="light"] .tbl td small,
+:root[data-theme="light"] .detail-row small,
+:root[data-theme="light"] .list-line small,
+:root[data-theme="light"] .tag,
+:root[data-theme="light"] .badge {
+  color: var(--muted) !important;
+}
+
+/* .app переопределяет часть токенов своей палитрой — в светлой теме возвращаем наши. */
+:root[data-theme="light"] .app {
+  --surface: #fffdf8;
+  --surface-2: #f4efe4;
+  --surface-3: #eae3d6;
+  --border: #e3dbcd;
+  --border-strong: #cfc5b4;
+  --text: #1a2129;
+  --muted: #5d6672;
+  --accent: #2f6d4f;
+  --positive: #1f7a44;
+  --negative: #b23a33;
+}
+
+/* Табы-фильтры: один рост с остальными контролами и читаемый цвет. */
+.tabs {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.tabs button {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tabs button:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.tabs button.selected,
+.tabs button.active {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+/* Ровный шаг между блоками страницы: отступы задаёт только gap у main. */
+main > * {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+main > .page-heading {
+  margin-bottom: 0 !important;
+}

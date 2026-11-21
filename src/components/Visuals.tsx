@@ -57,13 +57,13 @@ const LOGO_TICKERS = new Set([
 ]);
 
 /** Логотип компании: /api/logo кеширует favicon; без него остаётся знак-заглушка. */
-function CompanyLogo({ ticker }: { ticker: string }) {
+function CompanyLogo({ ticker, name }: { ticker: string; name?: string }) {
   const [failed, setFailed] = useState(false);
   if (failed) return null;
   return (
     <img
       className="company-logo"
-      src={`/api/logo?ticker=${encodeURIComponent(ticker)}`}
+      src={`/api/logo?ticker=${encodeURIComponent(ticker)}${name ? `&name=${encodeURIComponent(name)}` : ""}`}
       alt=""
       loading="lazy"
       decoding="async"
@@ -73,10 +73,10 @@ function CompanyLogo({ ticker }: { ticker: string }) {
 }
 
 export function AssetIcon({ a }: { a: Asset }) {
-  if (LOGO_TICKERS.has(a.ticker) && a.kind !== "Кэш") {
+  if (!["Кэш", "Фонды"].includes(a.kind as string)) {
     return (
       <span className="asset-icon logo">
-        <CompanyLogo ticker={a.ticker} />
+        <CompanyLogo ticker={a.ticker} name={a.name} />
       </span>
     );
   }
