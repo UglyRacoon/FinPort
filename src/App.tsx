@@ -519,6 +519,36 @@ function App() {
      с годовой инфляцией нельзя. */
   const xirrRaw = isDemo ? null : xirr(flowsFrom(ops), total, asofDate || "1970-01-01");
   const goalRemain = Math.max(0, goal.amount - goalValue);
+  /* Статус основной сессии MOEX по московскому времени: 10:00–18:39, пн–пт. */
+  const msk = new Date(
+    new Date().toLocaleString("en-US", { timeZone: "Europe/Moscow" }),
+  );
+  const mskMin = msk.getHours() * 60 + msk.getMinutes();
+  const marketOpen =
+    msk.getDay() >= 1 &&
+    msk.getDay() <= 5 &&
+    mskMin >= 10 * 60 &&
+    mskMin <= 18 * 60 + 39;
+  const xirrDays =
+    firstDate && asofDate
+      ? Math.max(
+          1,
+          Math.round(
+            (new Date(asofDate).getTime() - new Date(firstDate).getTime()) /
+              864e5,
+          ),
+        )
+      : 0;
+  const upcomingNet =
+    upcoming.reduce((sum, e) => sum + (Number(e.amount) || 0), 0) *
+    (1 - tax / 100);
+  const topAssets = [...assets].sort((a, b) => b.value - a.value).slice(0, 5);
+  const dayPct = (a: Asset) => {
+    const t = a.trend || [];
+    if (t.length < 2) return null;
+    const prev = t[t.length - 2];
+    return prev > 0 ? ((t[t.length - 1] / prev - 1) * 100) : null;
+  };
   const filtered = assets
     .filter(
       (a) =>
@@ -1037,23 +1067,104 @@ function App() {
             <>
               {page === "overview" && (
                 <>
-                  <div className="overview-grid">
-                    <Balance
-                      assets={assets}
-                      series={chartSeries}
-                      meta={personal.periodMeta || {}}
-                      invested={invested}
-                      profit={profit}
-                      dayChange={dayChange}
-                      asof={isDemo ? demo.asof : personal.asof || demo.asof}
-                      period={period}
-                      onPeriod={setPeriod}
-                    />
-                    <Allocation
-                      assets={assets}
-                      onOpen={() => navigate("analytics")}
-                    />
+                  <Balance
+                    assets={assets}
+                    series={chartSeries}
+                    meta={personal.periodMeta || {}}
+                    invested={invested}
+                    profit={profit}
+                    dayChange={dayChange}
+                    asof={isDemo ? demo.asof : personal.asof || demo.asof}
+                    period={period}
+                    onPeriod={setPeriod}
+                  />
+                  <div className="market-status">
+                    <span className={"market-dot" + (marketOpen ? " live" : "")} />
+                    {marketOpen
+                      ? "Московская биржа: торги идут"
+                      : "Московская биржа закрыта"}
+                    <span className="muted">· данные на {dateText(isDemo ? demo.asof : personal.asof || demo.asof)}</span>
                   </div>
+                  <div className="kpi-grid">
+                    <div className="kpi">
+                      <span>Вложено</span>
+                      <b>{rub(invested)}</b>
+                    </div>
+                    <div className="kpi">
+                      <span>Прибыль за всё время</span>
+                      <b className={profit >= 0 ? "positive" : "negative"}>
+                        {profit >= 0 ? "+" : "−"}
+                        {rub(Math.abs(profit))}
+                      </b>
+                      <small className={profit >= 0 ? "positive" : "negative"}>
+                        {invested > 0
+                          ? `${profit >= 0 ? "+" : "−"}${num(Math.abs((profit / invested) * 100), 2)}%`
+                          : "—"}
+                      </small>
+                    </div>
+                    <div className="kpi">
+                      <span>Средняя доходность</span>
+                      <b>
+                        {xirrValue.value == null
+                          ? "—"
+                          : num(xirrValue.value, 2) + "%"}
+                      </b>
+                      <small>
+                        {xirrValue.value == null
+                          ? "нужна история"
+                          : `годовых · XIRR ${xirrDays} дн.`}
+                      </small>
+                    </div>
+                    <div className="kpi">
+                      <span>Пассивный доход</span>
+                      <b>{rub(isDemo ? 0 : upcomingNet)}</b>
+                      <small>в год, после налога</small>
+                    </div>
+                  </div>
+                  {goalCard}
+                  <section className="panel top-assets">
+                    <div className="panel-head">
+                      <h2>В портфеле</h2>
+                      <button
+                        className="text-button"
+                        onClick={() => navigate("portfolio")}
+                      >
+                        Все {assets.length} <ArrowRight size={14} />
+                      </button>
+                    </div>
+                    <div className="top-assets-list">
+                      {topAssets.map((a) => {
+                        const p = dayPct(a);
+                        return (
+                          <button
+                            key={a.ticker}
+                            className="top-asset"
+                            onClick={() => openAsset(a)}
+                          >
+                            <AssetIcon a={a} />
+                            <span className="top-asset-name">
+                              <b>{a.name}</b>
+                              <small>
+                                {a.ticker} · {num(a.quantity, 0)} шт.
+                              </small>
+                            </span>
+                            <span className="top-asset-value">
+                              <b>{rub(a.value)}</b>
+                              <small className={p == null ? "muted" : p >= 0 ? "positive" : "negative"}>
+                                {p == null
+                                  ? "—"
+                                  : `${p >= 0 ? "+" : "−"}${num(Math.abs(p), 2)}%`}
+                              </small>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                  <Allocation
+                    assets={assets}
+                    onOpen={() => navigate("analytics")}
+                  />
                   <div className="quick-actions">
                     {[
                       {
@@ -1101,34 +1212,7 @@ function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="overview-grid lower-grid">
-                    <section className="panel assets-panel">
-                      <div className="panel-head">
-                        <h2>
-                          Мои активы{" "}
-                          <span className="count">{assets.length}</span>
-                        </h2>
-                        <button
-                          className="text-button"
-                          onClick={() => navigate("portfolio")}
-                        >
-                          Все активы <ArrowRight size={14} />
-                        </button>
-                      </div>
-                      <AssetTable
-                        assets={assets.slice(0, 5)}
-                        compact
-                        onAsset={openAsset}
-                      />
-                      <button
-                        className="table-foot"
-                        onClick={() => navigate("portfolio")}
-                      >
-                        <Layers3 size={14} />
-                        Открыть портфель
-                        <ArrowRight size={14} />
-                      </button>
-                    </section>
+                  <div className="overview-lower">
                     <div className="right-stack">
                       <section className="panel events-card">
                         <div className="panel-head">
