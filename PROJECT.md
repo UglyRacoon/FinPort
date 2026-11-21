@@ -36,6 +36,17 @@
 | PUT | `/api/portfolio` | сохранить личный портфель |
 | GET | `/api/quotes` | живые цены бумаг (MOEX ISS, токен не нужен) |
 | GET | `/api/income/future` | будущие дивиденды из T-Invest (нужен токен) |
+| GET | `/api/benchmark` | бета, корреляция и альфа к IMOEX |
+| GET | `/api/inflation` | инфляция РФ (ИПЦ Росстата, г/г) |
+| GET | `/api/tax?year=` | НДФЛ за год, сальдирование, налог по позициям |
+| GET | `/api/dividends` | история и будущие дивиденды по бумагам |
+| GET/POST/DELETE | `/api/watchlist` | список наблюдения с ценами |
+| GET/POST | `/api/rebalance` | целевые доли и план докупки |
+| POST | `/api/tinvest/sync` | сделки из API (`GetOperationsByCursor`) |
+| POST | `/api/series/rebuild` | пересборка кривой стоимости из операций |
+| GET | `/api/export/xlsx` | Excel: позиции, операции, выплаты, налоги |
+| GET | `/api/export/csv`, `/api/export/backup` | CSV позиций и JSON-бэкап |
+| GET | `/api/alerts?days=` | выплаты и движение портфеля для уведомлений |
 | GET | `/api/tinvest/status` | состояние токена, список счетов |
 | POST | `/api/tinvest/token` | проверить и сохранить токен |
 | DELETE | `/api/tinvest/token` | удалить токен |

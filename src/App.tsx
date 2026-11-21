@@ -13,6 +13,8 @@ import {
   ArrowLeftRight,
   Files,
   Settings,
+  Sun,
+  Moon,
   ChevronRight,
   ChevronDown,
   PanelLeftClose,
@@ -85,12 +87,18 @@ import {
   csv,
   dateText,
 } from "./lib/model";
+import Plan from "./components/Plan";
+import DividendHistory from "./components/DividendHistory";
+import SyncPanel from "./components/SyncPanel";
+import { BetaPanel, RealReturnPanel, TaxPanel } from "./components/Insights";
 import "./App.css";
 import "./polish.css";
+import "./theme.css";
 const pages = [
   { id: "overview", name: "Обзор", icon: LayoutDashboard },
   { id: "portfolio", name: "Портфель", icon: Wallet },
   { id: "analytics", name: "Аналитика", icon: ChartNoAxesCombined },
+  { id: "plan", name: "План", icon: Target },
   { id: "events", name: "Календарь", icon: CalendarDays },
   { id: "trades", name: "Сделки", icon: ArrowLeftRight },
   { id: "reports", name: "Отчёты", icon: Files },
@@ -100,6 +108,7 @@ const names: Record<string, string> = {
   overview: "Обзор портфеля",
   portfolio: "Мой портфель",
   analytics: "Аналитика",
+  plan: "План",
   events: "Календарь выплат",
   trades: "История сделок",
   reports: "Мои отчёты",
@@ -111,6 +120,7 @@ const descriptions: Record<string, string> = {
   overview: "Ваши инвестиции — в одном месте.",
   portfolio: "Состав, стоимость и доходность ваших активов.",
   analytics: "Структура, доходность и риски портфеля.",
+  plan: "Ребалансировка, список наблюдения и несколько целей.",
   events: "Дивиденды и купоны по вашим бумагам.",
   trades: "Покупки и продажи в выбранном портфеле.",
   reports: "Импорт брокерских отчётов и экспорт портфеля.",
@@ -310,7 +320,8 @@ function App() {
     [futureFromApi, setFutureFromApi] = useState<FuturePayment[] | null>(null),
     [futureNote, setFutureNote] = useState(""),
     [tokenConfigured, setTokenConfigured] = useState(false),
-    [incomeVersion, setIncomeVersion] = useState(0);
+    [incomeVersion, setIncomeVersion] = useState(0),
+    [theme, setTheme] = useState(() => localStorage.getItem("pf_theme") || "dark");
   const load = useCallback(async () => {
     setLoadError("");
     try {
@@ -355,6 +366,10 @@ function App() {
     window.addEventListener("hashchange", change);
     return () => window.removeEventListener("hashchange", change);
   }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("pf_theme", theme);
+  }, [theme]);
   useEffect(() => {
     if (toast) {
       const t = setTimeout(() => setToast(""), 4200);
@@ -461,6 +476,9 @@ function App() {
         firstDate || asofDate,
         asofDate,
       );
+  /* Реальная доходность считается от годовой ставки: сравнивать «за период»
+     с годовой инфляцией нельзя. */
+  const xirrRaw = isDemo ? null : xirr(flowsFrom(ops), total, asofDate || "1970-01-01");
   const goalRemain = Math.max(0, goal.amount - goalValue);
   const filtered = assets
     .filter(
@@ -833,6 +851,14 @@ function App() {
                 year: "numeric",
               }).replace(" г.", "")}
             </div>
+            <button
+              className="icon-button theme-toggle"
+              aria-label={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+              title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            >
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
             <button
               className="bell"
               aria-label="Уведомления"
@@ -1265,10 +1291,6 @@ function App() {
                           Для расчёта риска нужна история котировок.
                         </p>
                       )}
-                      <div className="detail-row">
-                        <span>Бета к индексу</span>
-                        <b>Нет ряда индекса</b>
-                      </div>
                       <p className="notice">
                         <Info size={16} />
                         Историческая доходность не гарантирует результат в
@@ -1294,6 +1316,11 @@ function App() {
                       />
                     </section>
                   </div>
+                  <div className="two-columns">
+                    <BetaPanel personal={personal} xirr={xirrValue.value} />
+                    <RealReturnPanel xirr={xirrRaw} />
+                  </div>
+                  <TaxPanel personal={personal} />
                 </>
               )}
               {page === "events" && (isDemo ? (
@@ -1402,6 +1429,10 @@ function App() {
                   profitPct={invested > 0 ? (profit / invested) * 100 : 0}
                 />
               ))}
+              {page === "events" && !isDemo && <DividendHistory personal={personal} />}
+              {page === "plan" && (
+                <Plan personal={personal} save={save} toast={setToast} />
+              )}
               {page === "trades" && (
                 <OperationsList
                   ops={ops}
@@ -1440,10 +1471,20 @@ function App() {
                         Выгрузите активы, стоимость и прибыль в таблицу для
                         анализа.
                       </p>
-                      <button className="secondary" onClick={exportReport}>
-                        <Download size={15} />
-                        Скачать CSV
-                      </button>
+                      <div className="inline-actions">
+                        <button className="secondary" onClick={exportReport}>
+                          <Download size={15} /> CSV позиций
+                        </button>
+                        <a className="secondary" href="/api/export/xlsx">
+                          <Download size={15} /> Excel с операциями
+                        </a>
+                        <a className="secondary" href="/api/export/backup">
+                          <Download size={15} /> Бэкап JSON
+                        </a>
+                        <button className="secondary" onClick={() => window.print()}>
+                          PDF (печать)
+                        </button>
+                      </div>
                     </section>
                   </div>
                   <ReportImport
@@ -1503,6 +1544,7 @@ function App() {
                     syncMsg={syncMsg}
                     onTokenChange={() => setIncomeVersion((v) => v + 1)}
                   />
+                  <SyncPanel personal={personal} save={save} reload={() => void load()} toast={setToast} />
                   <AiPanel onConfigured={() => setToast("ИИ подключён")} />
                   <SettingsForm
                     personal={personal}

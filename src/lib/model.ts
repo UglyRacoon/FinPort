@@ -89,6 +89,17 @@ export type IncomeItem = {
   taxRub?: number;
   currency: string;
 };
+/** Цель из списка «План»: срок и сколько откладывать в месяц. */
+export type GoalItem = {
+  id: string;
+  name: string;
+  amount: number;
+  date: string;
+  current: number;
+  rate: number;
+};
+export type TargetItem = { ticker: string; weight: number };
+export type WatchItem = { ticker: string; note: string; target: number | null; added: string };
 export type Personal = {
   holdings?: Asset[];
   trades?: Trade[];
@@ -105,6 +116,13 @@ export type Personal = {
   reports?: Report[];
   favorites?: string[];
   goal?: Goal;
+  goals?: GoalItem[];
+  targets?: TargetItem[];
+  watchlist?: WatchItem[];
+  syncDays?: number;
+  syncEvery?: number;
+  syncEnabled?: boolean;
+  notifyMovePct?: number;
   tax?: number;
   useTax?: boolean;
   rf?: number;
