@@ -814,7 +814,7 @@ function App() {
               onClick={() => navigate(p.id)}
               title={p.name}
             >
-              {p.id !== "portfolio" && p.id !== "events" && <p.icon />}
+              <p.icon />
               <span>{p.name}</span>
               {page === p.id && <i />}
             </button>
@@ -830,7 +830,7 @@ function App() {
               onClick={() => navigate(p.id)}
               title={p.name}
             >
-              {p.id !== "portfolio" && p.id !== "events" && <p.icon />}
+              <p.icon />
               <span>{p.name}</span>
             </button>
           ))}
@@ -962,6 +962,7 @@ function App() {
                   : descriptions[page]}
               </p>
             </div>
+            {page !== "portfolio" && page !== "events" && (
             <div className="portfolio-picker">
               <button
                 className="account-select"
@@ -1044,6 +1045,7 @@ function App() {
                 </>
               )}
             </div>
+            )}
           </div>
           {!demo ? (
             <div className="panel loading">
@@ -1167,10 +1169,6 @@ function App() {
                       })}
                     </div>
                   </section>
-                  <Allocation
-                    assets={assets}
-                    onOpen={() => navigate("analytics")}
-                  />
                   <div className="overview-lower">
                     <div className="right-stack">
                       <section className="panel events-card">
@@ -1680,6 +1678,7 @@ function App() {
           className={page === "portfolio" ? "active" : ""}
           onClick={() => navigate("portfolio")}
         >
+          <Wallet />
           Портфель
         </button>
         <button className="mobile-import" onClick={() => setModal("import")}>
@@ -1692,6 +1691,7 @@ function App() {
           className={page === "events" ? "active" : ""}
           onClick={() => navigate("events")}
         >
+          <CalendarDays />
           Календарь
         </button>
         <button onClick={() => setMenu(!menu)}>

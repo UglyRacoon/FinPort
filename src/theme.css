@@ -1196,3 +1196,35 @@ textarea::placeholder {
   background: var(--accent) !important;
   border-color: var(--accent) !important;
 }
+
+/* Диаграмма выплат: подписи и ось не обрезаются после увеличения шрифта. */
+.bars {
+  grid-template-columns: 58px minmax(0, 1fr);
+}
+.bars-axis {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: visible;
+}
+.bar-label {
+  width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 700px) {
+  .bars {
+    grid-template-columns: 54px minmax(0, 1fr);
+  }
+  .bar-label {
+    width: 76px;
+  }
+}
+.bar-label {
+  width: 96px;
+}
+@media (max-width: 700px) {
+  .bar-label {
+    width: 88px;
+  }
+}
