@@ -321,7 +321,12 @@ function App() {
     [futureNote, setFutureNote] = useState(""),
     [tokenConfigured, setTokenConfigured] = useState(false),
     [incomeVersion, setIncomeVersion] = useState(0),
-    [theme, setTheme] = useState(() => localStorage.getItem("pf_theme") || "dark");
+    [theme, setTheme] = useState(() => localStorage.getItem("pf_theme") || "dark"),
+    [portfolios, setPortfolios] = useState<
+      { id: string; name: string; icon: string; description?: string; total: number; positions: number }[]
+    >([]),
+    [activeId, setActiveId] = useState(""),
+    [newPort, setNewPort] = useState({ name: "", icon: "🚀", description: "" });
   const load = useCallback(async () => {
     setLoadError("");
     try {
@@ -334,6 +339,8 @@ function App() {
       if (!d.demo?.holdings) throw Error();
       setDemo(d.demo);
       setPersonal(d.personal);
+      if (Array.isArray(d.portfolios)) setPortfolios(d.portfolios);
+      if (d.activeId) setActiveId(d.activeId);
       localStorage.setItem("pf_cache", JSON.stringify(d));
     } catch {
       try {
@@ -784,12 +791,13 @@ function App() {
           >
             <span className="t-logo">Т</span>
             <span>
-              <b>Т-Инвестиции</b>
+              <b>
+                {portfolios.find((p) => p.id === activeId)?.icon || "💼"}{" "}
+                {portfolios.find((p) => p.id === activeId)?.name || "Мой портфель"}
+              </b>
               <small>
                 <i />
-                {isDemo
-                  ? "Демо-режим"
-                  : personal.priceSource || "Отчёт брокера"}
+                {isDemo ? "Демо-режим" : personal.priceSource || "Отчёт брокера"}
               </small>
             </span>
             <ChevronRight size={14} />
@@ -911,47 +919,65 @@ function App() {
                     onClick={() => setPicker(false)}
                   />
                   <div className="picker-menu">
-                    <small>Выберите портфель</small>
+                    <small>Портфели</small>
+                    {portfolios.map((p) => (
+                      <div className={"picker-row" + (p.id === activeId && !isDemo ? " active" : "")} key={p.id}>
+                        <button
+                          className="picker-item"
+                          onClick={async () => {
+                            setPicker(false);
+                            await fetch("/api/portfolios/select", {
+                              method: "POST",
+                              headers: headers(),
+                              body: JSON.stringify({ id: p.id }),
+                            });
+                            await load();
+                            setToast("Открыт портфель: " + p.name);
+                          }}
+                        >
+                          <span className="picker-icon">{p.icon}</span>
+                          <span>
+                            {p.name}
+                            <small>
+                              {p.positions} поз. · {rub(p.total)}
+                              {p.description ? " · " + p.description : ""}
+                            </small>
+                          </span>
+                          {p.id === activeId && !isDemo && <Check size={16} />}
+                        </button>
+                        {portfolios.length > 1 && (
+                          <button
+                            className="icon-button picker-del"
+                            aria-label={"Удалить " + p.name}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await fetch("/api/portfolios?id=" + p.id, {
+                                method: "DELETE",
+                                headers: headers(),
+                              });
+                              await load();
+                            }}
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
                     <button
-                      disabled={saving}
                       onClick={() => {
                         setPicker(false);
-                        if (!isDemo)
-                          void act(
-                            { ...personal, mode: "demo" },
-                            "Открыт демо-портфель",
-                          );
+                        setModal("portfolio");
                       }}
                     >
-                      <span>
-                        Основной портфель<small>Демонстрационные данные</small>
-                      </span>
-                      {isDemo && <Check size={16} />}
+                      <Plus size={16} /> Новый портфель
                     </button>
-                    {personal.holdings && (
-                      <button
-                        onClick={() => {
-                          setPicker(false);
-                          void act(
-                            { ...personal, mode: "imported" },
-                            "Открыт ваш портфель",
-                          );
-                        }}
-                      >
-                        <span>
-                          Мой портфель<small>Данные из отчёта</small>
-                        </span>
-                        {!isDemo && <Check size={16} />}
-                      </button>
-                    )}
                     <button
                       onClick={() => {
                         setPicker(false);
                         setModal("import");
                       }}
                     >
-                      <Plus size={16} />
-                      Импортировать отчёт
+                      <Upload size={16} /> Импортировать отчёт
                     </button>
                   </div>
                 </>
@@ -1630,6 +1656,62 @@ function App() {
               setToast("Отчёт импортирован. Ваш портфель готов.");
             }}
           />
+        </Modal>
+      )}
+      {modal === "portfolio" && (
+        <Modal title="Новый портфель" onClose={close}>
+          <p className="modal-description">
+            Портфель объединяет любые источники: Т-Инвест по API, отчёт Сбербанка или экспорт Snowball.
+            Все движения считаются вместе.
+          </p>
+          <label className="field-block">
+            Название
+            <input
+              value={newPort.name}
+              placeholder="Например, Инвестиционная ракета"
+              onChange={(e) => setNewPort({ ...newPort, name: e.target.value })}
+            />
+          </label>
+          <label className="field-block">
+            Описание
+            <input
+              value={newPort.description}
+              placeholder="Необязательно"
+              onChange={(e) => setNewPort({ ...newPort, description: e.target.value })}
+            />
+          </label>
+          <div className="field-block">
+            Иконка
+            <div className="icon-choice">
+              {["💼", "🚀", "🏦", "📈", "🧭", "🪙", "🏠", "🎯", "🌱", "⚡"].map((ic) => (
+                <button
+                  key={ic}
+                  className={"icon-choice-item" + (newPort.icon === ic ? " selected" : "")}
+                  onClick={() => setNewPort({ ...newPort, icon: ic })}
+                  aria-label={"Иконка " + ic}
+                >
+                  {ic}
+                </button>
+              ))}
+            </div>
+          </div>
+          <button
+            className="primary wide"
+            disabled={!newPort.name.trim()}
+            onClick={async () => {
+              await fetch("/api/portfolios", {
+                method: "POST",
+                headers: headers(),
+                body: JSON.stringify(newPort),
+              });
+              setNewPort({ name: "", icon: "🚀", description: "" });
+              close();
+              await load();
+              setToast("Портфель создан");
+            }}
+          >
+            Создать портфель
+          </button>
         </Modal>
       )}
       {modal === "asset" && selected && (

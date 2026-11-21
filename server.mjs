@@ -13,7 +13,7 @@
  *   FinPort.data.json  — снимок импорта, подставленный при сборке
  */
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync, existsSync, statSync, copyFileSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, statSync, copyFileSync, readdirSync, unlinkSync, mkdirSync } from "node:fs";
 import { dirname, join, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import https from "node:https";
@@ -220,19 +220,64 @@ const BAKED_KEYS = [
   "priceSource",
   "mode",
 ];
-function hydrate() {
-  const stored = store();
+/* ------------------------------- портфели (несколько на приложение) --- */
+const ICONS = ["💼", "🚀", "🏦", "📈", "🧭", "🪙", "🏠", "🎯", "🌱", "⚡"];
+
+function storeDoc() {
+  const raw = store();
+  if (!raw) return { version: 2, activeId: "", portfolios: [] };
+  if (Array.isArray(raw.portfolios)) {
+    const portfolios = raw.portfolios.map((x, i) => ({
+      id: x.id || "p" + (i + 1),
+      name: x.name || "Портфель " + (i + 1),
+      icon: x.icon || "💼",
+      description: x.description || "",
+      data: x.data || {},
+    }));
+    const active = portfolios.find((p) => p.id === raw.activeId) || portfolios[0];
+    return { version: 2, activeId: active?.id || "", portfolios };
+  }
+  /* Старый формат: один плоский портфель — заворачиваем, ничего не теряя. */
+  return {
+    version: 2,
+    activeId: "p1",
+    portfolios: [
+      {
+        id: "p1",
+        name: raw.name || "Мой портфель",
+        icon: raw.icon || "💼",
+        description: raw.description || "",
+        data: raw,
+      },
+    ],
+  };
+}
+
+const activePortfolio = (doc, id) =>
+  doc.portfolios.find((p) => p.id === (id || doc.activeId)) || doc.portfolios[0] || null;
+
+function hydrate(id) {
+  const doc = storeDoc();
+  const current = activePortfolio(doc, id);
   const baked = seeded() || {};
-  if (!stored) return baked;
+  const stored = current?.data || {};
   const out = { ...stored };
   for (const key of BAKED_KEYS)
     if (out[key] === undefined && baked[key] !== undefined) out[key] = baked[key];
+  out.portfolioId = current?.id || "";
   return out;
 }
 
-function saveStore(p) {
-  /* Перед каждой записью — копия: любая синхронизация или импорт может
-     испортить портфель, и откат должен быть в один шаг. */
+function saveStore(p, id) {
+  const doc = storeDoc();
+  let current = activePortfolio(doc, id);
+  if (!current) {
+    current = { id: "p1", name: "Мой портфель", icon: "💼", description: "", data: {} };
+    doc.portfolios.push(current);
+    doc.activeId = "p1";
+  }
+  const { portfolioId, ...clean } = p || {};
+  current.data = clean;
   try {
     if (existsSync(STORE)) {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -252,8 +297,39 @@ function saveStore(p) {
   } catch {
     /* бэкап не критичен для записи */
   }
-  writeFileSync(STORE, JSON.stringify(p), "utf8");
-  return p;
+  writeFileSync(STORE, JSON.stringify(doc), "utf8");
+  return clean;
+}
+
+function storeMeta(doc) {
+  return doc.portfolios.map((p) => {
+    const h = p.data.holdings || [];
+    return {
+      id: p.id,
+      name: p.name,
+      icon: p.icon,
+      description: p.description,
+      total: Math.round(h.reduce((acc, x) => acc + (Number(x.value) || 0), 0) * 100) / 100,
+      positions: h.filter((x) => x.kind !== "Кэш").length,
+      asof: p.data.asof || "",
+      mode: p.data.mode || "",
+    };
+  });
+}
+
+function createPortfolio({ name, icon, description }) {
+  const doc = storeDoc();
+  const next = {
+    id: "p" + (doc.portfolios.length + 1) + "-" + Date.now().toString(36).slice(-4),
+    name: String(name || "Новый портфель").slice(0, 60),
+    icon: ICONS.includes(icon) ? icon : "💼",
+    description: String(description || "").slice(0, 160),
+    data: { mode: "imported", holdings: [], ops: [], income: [], source: "Новый портфель" },
+  };
+  doc.portfolios.push(next);
+  doc.activeId = next.id;
+  writeFileSync(STORE, JSON.stringify(doc), "utf8");
+  return next;
 }
 
 /* -------------------------------------------- котировки MOEX (без токена) --- */
@@ -2064,7 +2140,8 @@ const server = createServer(async (req, res) => {
     if (path === "/api/portfolio") {
       if (req.method === "GET") {
         const personal = hydrate();
-        return json(res, 200, { demo: demoData(), personal });
+        const doc = storeDoc();
+        return json(res, 200, { demo: demoData(), personal, portfolios: storeMeta(doc), activeId: doc.activeId });
       }
       if (req.method === "PUT") {
         const body = await readBody(req);
@@ -2073,6 +2150,88 @@ const server = createServer(async (req, res) => {
         return json(res, 200, saveStore(body));
       }
       return json(res, 405, { error: "Метод не поддерживается" });
+    }
+
+    if (path === "/api/logo") {
+      const ticker = String(url.searchParams.get("ticker") || "").toUpperCase();
+      const LOGO_DOMAINS = {
+        SBER: "sberbank.ru", SBERP: "sberbank.ru", GAZP: "gazprom.ru", LKOH: "lukoil.ru",
+        MTSS: "mts.ru", TATN: "tatneft.ru", TATNP: "tatneft.ru", TRNFP: "transneft.ru",
+        SNGSP: "surgutneftegas.ru", SNGS: "surgutneftegas.ru", X5: "x5.ru", HEAD: "hh.ru",
+        DOMRF: "domrf.ru", MRKV: "mvideo.ru", AFLT: "aeroflot.ru", ROSN: "rosneft.ru",
+        NVTK: "novatek.ru", PLZL: "polyus.com", GMKN: "nornickel.ru", ALRS: "alrosa.ru",
+        MOEX: "moex.com", VTBR: "vtb.ru", BSPB: "bspb.ru", CBOM: "mkb.ru", MGNT: "magnit.ru",
+        LSR: "lsrgroup.ru", PIK: "pik.ru", SMLT: "samolet.ru", T: "t-technologies.ru",
+        YDEX: "yandex.ru", OZON: "ozon.ru", VKCO: "vk.com", RUAL: "rusal.ru",
+        CHMF: "severstal.com", NLMK: "nlmk.com", MAGN: "mmk.ru", PHOR: "phosagro.ru",
+        FEES: "rosseti.ru", HYDR: "rushydro.ru", IRAO: "interrao.ru", FLOT: "sovcomflot.ru",
+      };
+      const domain = LOGO_DOMAINS[ticker];
+      if (!domain) return json(res, 404, { error: "нет иконки" });
+      const dir = join(ROOT, "data", "logos");
+      const cached = join(dir, ticker + ".img");
+      if (existsSync(cached)) {
+        const meta = readFileSync(cached + ".type", "utf8").trim();
+        res.writeHead(200, { "Content-Type": meta, "Cache-Control": "public, max-age=604800" });
+        return res.end(readFileSync(cached));
+      }
+      const candidates = [
+        `https://icons.duckduckgo.com/ip3/${domain}.ico`,
+        `https://www.google.com/s2/favicons?domain=${domain}&sz=128`,
+        `https://${domain}/apple-touch-icon.png`,
+        `https://${domain}/favicon.ico`,
+      ];
+      for (const src of candidates) {
+        try {
+          const r = await fetch(src, { signal: AbortSignal.timeout(6000), headers: { "User-Agent": "Mozilla/5.0 FinPort" } });
+          if (!r.ok) continue;
+          const buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length < 600 || buf.length > 400000) continue;
+          const type = r.headers.get("content-type") || "image/png";
+          if (!/^image\//.test(type)) continue;
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(cached, buf);
+          writeFileSync(cached + ".type", type);
+          res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=604800" });
+          return res.end(buf);
+        } catch {
+          /* следующий кандидат */
+        }
+      }
+      return json(res, 404, { error: "иконка не найдена" });
+    }
+
+    if (path === "/api/portfolios") {
+      const doc = storeDoc();
+      if (req.method === "GET")
+        return json(res, 200, { ok: true, activeId: doc.activeId, items: storeMeta(doc) });
+      if (req.method === "POST") {
+        const body = (await readBody(req)) || {};
+        const created = createPortfolio(body);
+        return json(res, 200, { ok: true, portfolio: { id: created.id, name: created.name, icon: created.icon }, items: storeMeta(storeDoc()) });
+      }
+      return json(res, 405, { error: "Метод не поддерживается" });
+    }
+
+    if (path === "/api/portfolios/select" && req.method === "POST") {
+      const body = (await readBody(req)) || {};
+      const doc = storeDoc();
+      const target = doc.portfolios.find((p) => p.id === body.id);
+      if (!target) return json(res, 404, { error: "Портфель не найден" });
+      doc.activeId = target.id;
+      writeFileSync(STORE, JSON.stringify(doc), "utf8");
+      return json(res, 200, { ok: true, activeId: target.id, items: storeMeta(doc) });
+    }
+
+    if (path === "/api/portfolios" && req.method === "DELETE") {
+      const id = url.searchParams.get("id") || "";
+      const doc = storeDoc();
+      if (doc.portfolios.length <= 1)
+        return json(res, 400, { error: "Нельзя удалить единственный портфель" });
+      doc.portfolios = doc.portfolios.filter((p) => p.id !== id);
+      if (!doc.portfolios.find((p) => p.id === doc.activeId)) doc.activeId = doc.portfolios[0].id;
+      writeFileSync(STORE, JSON.stringify(doc), "utf8");
+      return json(res, 200, { ok: true, activeId: doc.activeId, items: storeMeta(doc) });
     }
 
     if (path === "/api/tinvest/status") {

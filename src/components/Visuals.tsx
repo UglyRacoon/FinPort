@@ -49,7 +49,37 @@ export function Mark() {
     </svg>
   );
 }
+const LOGO_TICKERS = new Set([
+  "SBER", "SBERP", "GAZP", "LKOH", "MTSS", "TATN", "TATNP", "TRNFP", "SNGSP", "SNGS",
+  "X5", "HEAD", "DOMRF", "MRKV", "AFLT", "ROSN", "NVTK", "PLZL", "GMKN", "ALRS",
+  "MOEX", "VTBR", "BSPB", "CBOM", "MGNT", "LSR", "PIK", "SMLT", "T", "YDEX",
+  "OZON", "VKCO", "RUAL", "CHMF", "NLMK", "MAGN", "PHOR", "FEES", "HYDR", "IRAO",
+]);
+
+/** Логотип компании: /api/logo кеширует favicon; без него остаётся знак-заглушка. */
+function CompanyLogo({ ticker }: { ticker: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <img
+      className="company-logo"
+      src={`/api/logo?ticker=${encodeURIComponent(ticker)}`}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 export function AssetIcon({ a }: { a: Asset }) {
+  if (LOGO_TICKERS.has(a.ticker) && a.kind !== "Кэш") {
+    return (
+      <span className="asset-icon logo">
+        <CompanyLogo ticker={a.ticker} />
+      </span>
+    );
+  }
   let icon = <span>{a.name[0]}</span>;
   let c = "neutral";
   if (a.ticker === "SBER") {

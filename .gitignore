@@ -43,3 +43,8 @@ checks/private-needles.json
 
 # ключ устройства
 FinPort.device
+
+# Личные данные и бэкапы портфеля — никогда в репозиторий
+FinPort.store.json*
+backups-store-*
+*.bak-*
