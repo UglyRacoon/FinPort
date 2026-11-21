@@ -540,7 +540,10 @@ export function Allocation({
   return (
     <section className={"panel allocation " + (large ? "large" : "")}>
       <div className="panel-head">
-        <h2>Структура портфеля</h2>
+        <h2 className="head-with-icon">
+          <Layers3 size={16} />
+          Структура портфеля
+        </h2>
         {onOpen && (
           <button
             className="icon-button small"

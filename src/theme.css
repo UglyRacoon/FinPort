@@ -883,28 +883,7 @@ textarea::placeholder {
   font-size: 12.5px;
 }
 
-/* Обзор: статус биржи, KPI-плитки, «В портфеле» — порядок как в мобильном приложении. */
-.market-status {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: calc(-1 * var(--sp-1)) 0 0;
-  padding: 0 var(--sp-1);
-  font-size: 12.5px;
-  color: var(--text);
-  flex-wrap: wrap;
-}
-.market-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: 0 0 8px;
-}
-.market-dot.live {
-  background: var(--positive);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive) 22%, transparent);
-}
+/* Обзор: KPI-плитки и «В портфеле». */
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1006,4 +985,117 @@ textarea::placeholder {
   .kpi {
     padding: var(--sp-2) var(--sp-3);
   }
+}
+
+/* KPI: иконка у каждой метрики. */
+.kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.25;
+}
+.kpi-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--accent);
+  font-style: normal;
+}
+.kpi {
+  gap: var(--sp-1);
+}
+.kpi > b {
+  margin-left: 34px;
+}
+.kpi > small {
+  margin-left: 34px;
+}
+
+/* Цель: компактная строка вместо большой карточки. */
+.goal-summary {
+  padding: var(--sp-3) var(--sp-4);
+  gap: var(--sp-2);
+}
+.goal-summary-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.goal-summary-head .goal-icon {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.goal-summary-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.goal-summary-title b {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.goal-summary-title small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.goal-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--sp-3);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.goal-meta b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.goal-summary .progress {
+  margin: 2px 0;
+}
+@media (max-width: 640px) {
+  .goal-summary {
+    padding: var(--sp-3);
+  }
+  .kpi > b {
+    font-size: 17px;
+    margin-left: 32px;
+  }
+  .kpi > small {
+    margin-left: 32px;
+  }
+}
+.head-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.head-with-icon svg {
+  color: var(--muted);
+  flex: 0 0 16px;
+}
+.kpi {
+  min-height: 104px;
+  justify-content: space-between;
+}
+.kpi-grid {
+  grid-auto-rows: 1fr;
+}
+.top-asset-name small,
+.balance-day {
+  font-size: 12px;
 }

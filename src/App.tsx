@@ -42,6 +42,9 @@ import {
   CalendarClock,
   ChevronLeft,
   Sparkles,
+  TrendingUp,
+  Percent,
+  Banknote,
 } from "lucide-react";
 import {
   AssetIcon,
@@ -519,16 +522,6 @@ function App() {
      с годовой инфляцией нельзя. */
   const xirrRaw = isDemo ? null : xirr(flowsFrom(ops), total, asofDate || "1970-01-01");
   const goalRemain = Math.max(0, goal.amount - goalValue);
-  /* Статус основной сессии MOEX по московскому времени: 10:00–18:39, пн–пт. */
-  const msk = new Date(
-    new Date().toLocaleString("en-US", { timeZone: "Europe/Moscow" }),
-  );
-  const mskMin = msk.getHours() * 60 + msk.getMinutes();
-  const marketOpen =
-    msk.getDay() >= 1 &&
-    msk.getDay() <= 5 &&
-    mskMin >= 10 * 60 &&
-    mskMin <= 18 * 60 + 39;
   const xirrDays =
     firstDate && asofDate
       ? Math.max(
@@ -738,42 +731,47 @@ function App() {
   const overviewEvents = isDemo
     ? events.filter((e) => e.date >= (demo?.asof || "")).slice(0, 3)
     : events.slice(0, 3);
+  const goalForecast = forecast(total, goal);
+  const goalMonths = goalForecast.attained;
   const goalCard = (
-    <section className="panel goal-card">
-      <div className="panel-head">
-        <h2>
-          <span className="goal-icon">
-            <Target size={17} />
-          </span>
-          Моя цель
-        </h2>
+    <section className="panel goal-summary">
+      <div className="goal-summary-head">
+        <span className="goal-icon">
+          <Target size={16} />
+        </span>
+        <div className="goal-summary-title">
+          <b>
+            {goal.kind === "Стоимость портфеля" ? "Капитал" : "Доход"}{" "}
+            {rub(goal.amount)}
+          </b>
+          <small>
+            {num(progress, 1)}% · {rub(goalValue)}
+          </small>
+        </div>
         <button
           onClick={() => navigate("goals")}
           className="icon-button small"
           aria-label="Открыть инвестиционную цель"
         >
-          <ArrowUpRight size={17} />
+          <ArrowUpRight size={16} />
         </button>
-      </div>
-      <div className="goal-caption">
-        {goal.kind === "Стоимость портфеля" ? "Капитал" : "Пассивный доход"}{" "}
-        <span>{rub(goal.amount)}</span>
       </div>
       <div className="progress">
         <i style={{ width: progress + "%" }} />
       </div>
-      <div className="goal-footer">
-        <span>{rub(goalValue)}</span>
-        <b>{num(progress, 1)}%</b>
-      </div>
-      <div className="goal-remaining">
+      <div className="goal-meta">
         {goalRemain > 0 ? (
           <>
-            Осталось{" "}
-            <b>
-              {rub(goalRemain)}
-              {goal.kind === "Стоимость портфеля" ? "" : " в год"}
-            </b>
+            <span>
+              Осталось <b>{rub(goalRemain)}</b>
+            </span>
+            <span>
+              {goalMonths > 0
+                ? `≈ ${goalMonths} мес.`
+                : goalMonths === 0
+                  ? "цель достигнута"
+                  : "срок не рассчитан"}
+            </span>
           </>
         ) : (
           <span className="positive">
@@ -1078,20 +1076,19 @@ function App() {
                     period={period}
                     onPeriod={setPeriod}
                   />
-                  <div className="market-status">
-                    <span className={"market-dot" + (marketOpen ? " live" : "")} />
-                    {marketOpen
-                      ? "Московская биржа: торги идут"
-                      : "Московская биржа закрыта"}
-                    <span className="muted">· данные на {dateText(isDemo ? demo.asof : personal.asof || demo.asof)}</span>
-                  </div>
                   <div className="kpi-grid">
                     <div className="kpi">
-                      <span>Вложено</span>
+                      <span className="kpi-label">
+                        <i className="kpi-icon"><Wallet size={15} /></i>
+                        Вложено
+                      </span>
                       <b>{rub(invested)}</b>
                     </div>
                     <div className="kpi">
-                      <span>Прибыль за всё время</span>
+                      <span className="kpi-label">
+                        <i className="kpi-icon"><TrendingUp size={15} /></i>
+                        Прибыль за всё время
+                      </span>
                       <b className={profit >= 0 ? "positive" : "negative"}>
                         {profit >= 0 ? "+" : "−"}
                         {rub(Math.abs(profit))}
@@ -1103,7 +1100,10 @@ function App() {
                       </small>
                     </div>
                     <div className="kpi">
-                      <span>Средняя доходность</span>
+                      <span className="kpi-label">
+                        <i className="kpi-icon"><Percent size={15} /></i>
+                        Средняя доходность
+                      </span>
                       <b>
                         {xirrValue.value == null
                           ? "—"
@@ -1116,7 +1116,10 @@ function App() {
                       </small>
                     </div>
                     <div className="kpi">
-                      <span>Пассивный доход</span>
+                      <span className="kpi-label">
+                        <i className="kpi-icon"><Banknote size={15} /></i>
+                        Пассивный доход
+                      </span>
                       <b>{rub(isDemo ? 0 : upcomingNet)}</b>
                       <small>в год, после налога</small>
                     </div>
@@ -1124,7 +1127,10 @@ function App() {
                   {goalCard}
                   <section className="panel top-assets">
                     <div className="panel-head">
-                      <h2>В портфеле</h2>
+                      <h2 className="head-with-icon">
+                        <BriefcaseBusiness size={16} />
+                        В портфеле
+                      </h2>
                       <button
                         className="text-button"
                         onClick={() => navigate("portfolio")}
@@ -1245,7 +1251,6 @@ function App() {
                           <ArrowRight size={14} />
                         </button>
                       </section>
-                      {goalCard}
                     </div>
                   </div>
                 </>
