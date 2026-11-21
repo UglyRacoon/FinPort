@@ -1244,10 +1244,34 @@ async function tinvestPortfolio(token) {
   return { positions, cash };
 }
 
+/** Обновить дивидендные ряды по бумагам портфеля (для режима чужого отчёта). */
+async function refreshDividendsForPortfolio(personal, token) {
+  let n = 0;
+  for (const h of (personal.holdings || []).filter((x) => x.kind !== "Кэш")) {
+    try {
+      const rows = await dividendsFor(h, token);
+      n += rows.length;
+    } catch {
+      /* по одной бумаге нет данных — не роняем обновление */
+    }
+  }
+  return n;
+}
+
 /** Загрузить операции из API и слить их в портфель без дублей. */
 async function syncTinvest(personal, days) {
   const { token } = tokenInfo();
   if (!token) throw Error("Токен Т-Инвест не задан.");
+  /* Портфель собран из отчёта другого источника (Snowball, Сбер): счета
+     разные, и подмешивать брокерский снимок нельзя — иначе позиции и кэш
+     перезапишутся. В этом режиме синхронизация только обновляет дивиденды. */
+  const foreign = (personal.holdings || []).some(
+    (h) => h.kind !== "Кэш" && h.source && h.source !== "Т-Инвест",
+  );
+  if (foreign) {
+    const div = await refreshDividendsForPortfolio(personal, token);
+    return { added: 0, skipped: 0, dividends: div, mode: "foreign", personal };
+  }
   const fetched = await tinvestOperations(token, days);
   if (!fetched.length) return { added: 0, skipped: 0, personal };
   const existing = new Set((personal.ops || []).map(importKey));
