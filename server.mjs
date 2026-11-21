@@ -13,7 +13,7 @@
  *   FinPort.data.json  — снимок импорта, подставленный при сборке
  */
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, statSync, copyFileSync, readdirSync, unlinkSync } from "node:fs";
 import { dirname, join, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import https from "node:https";
@@ -231,6 +231,27 @@ function hydrate() {
 }
 
 function saveStore(p) {
+  /* Перед каждой записью — копия: любая синхронизация или импорт может
+     испортить портфель, и откат должен быть в один шаг. */
+  try {
+    if (existsSync(STORE)) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      copyFileSync(STORE, `${STORE}.bak-${stamp}`);
+      const backups = readdirSync(HERE)
+        .filter((f) => f.startsWith("FinPort.store.json.bak-"))
+        .sort()
+        .reverse();
+      for (const old of backups.slice(20)) {
+        try {
+          unlinkSync(join(HERE, old));
+        } catch {
+          /* уже удалён */
+        }
+      }
+    }
+  } catch {
+    /* бэкап не критичен для записи */
+  }
   writeFileSync(STORE, JSON.stringify(p), "utf8");
   return p;
 }
@@ -1260,38 +1281,54 @@ async function syncTinvest(personal, days) {
      с брокером даже после сплитов и погашений, а кэш — реальный остаток. */
   try {
     const broker = await tinvestPortfolio(token);
-    const byTicker = new Map((merged.holdings || []).map((h) => [h.ticker, h]));
-    const out = [];
+    const existing = merged.holdings || [];
+    const byTicker = new Map(existing.map((h) => [h.ticker, h]));
+    const out = existing.map((h) => {
+      const pos = broker.positions.get(h.ticker);
+      if (!pos || h.kind === "Кэш") return h;
+      return {
+        ...h,
+        kind: pos.kind,
+        quantity: pos.quantity,
+        figi: pos.figi || h.figi,
+        source: "Т-Инвест",
+      };
+    });
     for (const [ticker, pos] of broker.positions) {
-      const old = byTicker.get(ticker) || {
+      if (byTicker.has(ticker)) continue;
+      out.push({
         ticker,
         name: ticker,
         kind: pos.kind,
         sector: pos.kind === "Облигации" ? "Облигации" : "Прочее",
-        quantity: 0,
+        quantity: pos.quantity,
         value: 0,
         cost: 0,
         trend: [],
-      };
-      out.push({
-        ...old,
-        kind: pos.kind,
-        quantity: pos.quantity,
-        figi: pos.figi || old.figi,
+        figi: pos.figi,
+        source: "Т-Инвест",
       });
     }
-    const cashHolding = (merged.holdings || []).find((h) => h.ticker === "CASH");
-    out.push({
-      ticker: "CASH",
-      name: cashHolding?.name || "Денежные средства",
-      kind: "Кэш",
-      sector: "Кэш",
-      quantity: 1,
-      value: Math.round(broker.cash * 100) / 100,
-      cost: Math.round(broker.cash * 100) / 100,
-      trend: [],
-    });
-    merged = { ...merged, holdings: out };
+    /* Кэш берём у брокера только если в портфеле нет бумаг из отчётов других
+       брокеров: иначе остаток Т-Инвеста не отражает общий кэш. */
+    const foreign = out.some((h) => h.kind !== "Кэш" && h.source && h.source !== "Т-Инвест");
+    const cashHolding = out.find((h) => h.ticker === "CASH");
+    if (!foreign) {
+      const next = {
+        ticker: "CASH",
+        name: cashHolding?.name || "Денежные средства",
+        kind: "Кэш",
+        sector: "Кэш",
+        quantity: 1,
+        value: Math.round(broker.cash * 100) / 100,
+        cost: Math.round(broker.cash * 100) / 100,
+        trend: [],
+        source: "Т-Инвест",
+      };
+      merged = { ...merged, holdings: [...out.filter((h) => h.kind !== "Кэш"), next] };
+    } else {
+      merged = { ...merged, holdings: out };
+    }
   } catch {
     /* портфель недоступен — остаётся состав из операций */
   }
