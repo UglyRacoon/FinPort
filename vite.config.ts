@@ -8,19 +8,20 @@ export default defineConfig(({ mode }) => {
   for (const [key, value] of Object.entries(env)) {
     processEnvDefines[`process.env.${key}`] = JSON.stringify(value);
   }
+  const single = mode === 'single';
 
   return {
     plugins: [react()],
     envPrefix: ['VITE_', 'NEXT_PUBLIC_'],
     define: processEnvDefines,
     build: {
-      // Один JS-бандл и встроенные ресурсы — чтобы сборка складывалась
-      // в единственный самодостаточный HTML (scripts/build-single.mjs).
+      // В веб-режиме тяжёлые экраны (импорт, xlsx) грузятся отдельными чанками.
+      // В single-режиме всё встраивается в один JS для автономного файла.
       assetsInlineLimit: 100 * 1024 * 1024,
       cssCodeSplit: false,
-      rollupOptions: {
-        output: { inlineDynamicImports: true },
-      },
+      rollupOptions: single
+        ? { output: { inlineDynamicImports: true } }
+        : {},
     },
     server: {
       proxy: {

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -56,10 +58,10 @@ import {
   DrawdownChart,
   MonthlyBars,
 } from "./components/Visuals";
-import Importer from "./components/Import";
 import IncomeSection from "./components/Income";
 import Assistant, { AiPanel } from "./components/Assistant";
-import ReportImport from "./components/ReportImport";
+const Importer = lazy(() => import("./components/Import"));
+const ReportImport = lazy(() => import("./components/ReportImport"));
 import {
   netInvested,
   flowsFrom,
@@ -67,6 +69,7 @@ import {
   annualizedOrPeriod,
   passiveIncome,
   receivedLastYear,
+  paymentNet,
 } from "./lib/calc";
 import {
   type Asset,
@@ -296,6 +299,7 @@ function App() {
     [demo, setDemo] = useState<Demo | null>(null),
     [personal, setPersonal] = useState<Personal>({}),
     [loadError, setLoadError] = useState(""),
+    [offline, setOffline] = useState<{ at: string } | null>(null),
     [modal, setModal] = useState(""),
     [selected, setSelected] = useState<Asset | null>(null),
     [event, setEvent] = useState<EventItem | null>(null),
@@ -331,66 +335,77 @@ function App() {
     [activeId, setActiveId] = useState(""),
     [newPort, setNewPort] = useState({ name: "", icon: "🚀", description: "" }),
     [upcoming, setUpcoming] = useState<EventItem[]>([]);
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoadError("");
     try {
       const r = await fetch("/api/portfolio", {
         headers: headers(),
         signal: AbortSignal.timeout(10000),
       });
-      if (!r.ok) throw Error();
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        const err = Error(d.error || "Не удалось загрузить портфель");
+        (err as Error & { status?: number; code?: string }).status = r.status;
+        (err as Error & { code?: string }).code = d.code;
+        throw err;
+      }
       const d = await r.json();
-      if (!d.demo?.holdings) throw Error();
+      if (seq !== loadSeq.current) return;
+      if (!d.demo?.holdings) throw Error("Повреждён ответ сервера");
       setDemo(d.demo);
       setPersonal(d.personal);
-      try {
-        const u = await fetch("/api/upcoming?days=365", { headers: headers() });
-        if (u.ok) {
-          const ud = await u.json();
-          setUpcoming(
-            (ud.items || []).map(
-              (x: {
-                id: string;
-                ticker: string;
-                title: string;
-                type: string;
-                date: string;
-                amount: number;
-              }) => ({
-                id: x.id,
-                ticker: x.ticker,
-                title: x.title,
-                type: x.type,
-                date: x.date,
-                amount: x.amount,
-                note:
-                  x.type === "Купон"
-                    ? "Купон по графику MOEX"
-                    : "Дивиденд по объявленной дате отсечки",
-              }),
-            ),
-          );
-        }
-      } catch {
-        setUpcoming([]);
-      }
+      setOffline(null);
       if (Array.isArray(d.portfolios)) setPortfolios(d.portfolios);
-      if (d.activeId) setActiveId(d.activeId);
-      localStorage.setItem("pf_cache", JSON.stringify(d));
-    } catch {
+      if (d.activeId) {
+        setActiveId(d.activeId);
+        localStorage.setItem("pf_active_portfolio", d.activeId);
+      }
+      /* Запись кэша не должна превращать свежий ответ в ошибку загрузки. */
       try {
-        const cache = localStorage.getItem("pf_cache");
-        if (cache) {
-          const d = JSON.parse(cache);
-          setDemo(d.demo);
-          setPersonal(d.personal);
-        } else {
-          const r = await fetch("/demo-snapshot.json");
-          if (!r.ok) throw Error();
-          setDemo(await r.json());
-        }
+        const at = new Date().toISOString();
+        const key = "pf_cache_" + (d.activeId || "none");
+        localStorage.setItem(key, JSON.stringify({ at, d }));
+        localStorage.setItem("pf_cache_meta", JSON.stringify({ key, at, activeId: d.activeId || "" }));
       } catch {
-        setLoadError("Не удалось загрузить портфель. Проверьте подключение.");
+        /* переполнение localStorage не отменяет свежие данные */
+      }
+      return d;
+    } catch (err) {
+      if (seq !== loadSeq.current) return;
+      const status = (err as Error & { status?: number }).status;
+      const code = (err as Error & { code?: string }).code;
+      if (status) setLoadError((err as Error).message || "Хранилище недоступно");
+      /* Повреждённый файл хранилища не маскируем кэшем: показываем ошибку восстановления. */
+      if (code === "STORE_CORRUPT" || code === "STORE_ACCESS") return;
+      try {
+        const active = localStorage.getItem("pf_active_portfolio") || "";
+        const metaRaw = localStorage.getItem("pf_cache_meta");
+        const meta = metaRaw ? JSON.parse(metaRaw) : null;
+        const key = active ? "pf_cache_" + active : meta?.key || "";
+        const cacheRaw =
+          (key ? localStorage.getItem(key) : null) ||
+          (!active ? localStorage.getItem("pf_cache") : null);
+        if (!cacheRaw) throw Error("no cache");
+        const parsed = JSON.parse(cacheRaw);
+        const d = parsed.d || parsed;
+        if (!d?.demo?.holdings) throw Error("bad cache");
+        setDemo(d.demo);
+        setPersonal(d.personal);
+        if (Array.isArray(d.portfolios)) setPortfolios(d.portfolios);
+        if (d.activeId) setActiveId(d.activeId);
+        setOffline({ at: parsed.at || meta?.at || "" });
+      } catch {
+        if (!status) {
+          try {
+            const r = await fetch("/demo-snapshot.json");
+            if (!r.ok) throw Error();
+            setDemo(await r.json());
+          } catch {
+            setLoadError("Не удалось загрузить портфель. Проверьте подключение.");
+          }
+        }
       }
     }
   }, []);
@@ -437,17 +452,31 @@ function App() {
       const r = await fetch("/api/portfolio", {
         method: "PUT",
         headers: headers(),
-        body: JSON.stringify(next),
+        body: JSON.stringify({
+          ...next,
+          portfolioId: next.portfolioId || activeId || personal.portfolioId || undefined,
+          portfolioRevision: next.portfolioRevision ?? personal.portfolioRevision,
+        }),
       });
-      if (!r.ok) throw Error();
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        if (r.status === 409) await load();
+        throw Error(
+          d.error ||
+            (r.status === 409
+              ? "Портфель уже изменён в другом окне. Данные обновлены, повторите действие."
+              : "Изменения не сохранены: нет связи с хранилищем. Повторите попытку."),
+        );
+      }
       const data = await r.json();
       if (!data || typeof data !== "object") throw Error();
       setPersonal(data);
       await load();
-    } catch {
-      throw Error(
-        "Изменения не сохранены: нет связи с хранилищем. Повторите попытку.",
-      );
+    } catch (e) {
+      if ((e as Error)?.name === "TypeError") {
+        throw Error("Изменения не сохранены: нет связи с хранилищем. Повторите попытку.");
+      }
+      throw e instanceof Error ? e : Error("Изменения не сохранены.");
     } finally {
       setSaving(false);
     }
@@ -477,12 +506,13 @@ function App() {
   const progress = Math.min(100, (goalValue / goal.amount) * 100);
 
   /* --- метрики по определениям учёта: вложено, прибыль, XIRR, пассивный доход --- */
+  const demoInvested = (demo?.holdings || []).reduce((s, h) => s + (Number(h.cost) || 0), 0);
   const invested = isDemo
-    ? 0
+    ? demoInvested
     : ops.length
       ? netInvested(ops)
       : (personal.totals?.netInvested ?? 0);
-  const profit = isDemo ? 0 : total - invested;
+  const profit = total - invested;
   const asofDate = isDemo
     ? demo?.asof || ""
     : personal.asof || personal.priceDate || "";
@@ -581,36 +611,39 @@ function App() {
         return;
       }
       let matched = 0;
+      const priceMap = new Map<string, { ticker: string; priceRub: number; priceType?: string; priceTime?: string | null }>(
+        (d.prices || []).map((p: { ticker: string; priceRub: number; priceType?: string; priceTime?: string | null }) => [p.ticker, p]),
+      );
       const updated = assets.map((a) => {
         if (a.kind === "Кэш") return a;
-        const p = d.prices?.find((v: { ticker: string }) => v.ticker === a.ticker);
+        const p = priceMap.get(a.ticker);
         if (!p) return a;
         matched++;
         const next = Math.round(a.quantity * p.priceRub * 100) / 100;
-        return { ...a, value: next, price: p.priceRub };
+        return { ...a, value: next, price: p.priceRub, priceType: p.priceType, priceTime: p.priceTime || undefined };
       });
-      if (matched)
+      if (matched) {
         await save({
           ...personal,
           holdings: updated,
-          /* Последняя точка графика — та же стоимость, что и в шапке,
-             иначе число и график расходятся после обновления цен. */
-          series: (() => {
-            const nextTotal = updated.reduce((s, a) => s + a.value, 0);
-            const out: Record<string, number[]> = {};
-            for (const [k, arr] of Object.entries(personal.series || {})) {
-              out[k] = Array.isArray(arr) && arr.length
-                ? [...arr.slice(0, -1), Math.round(nextTotal * 100) / 100]
-                : arr;
-            }
-            return out;
-          })(),
           priceDate: d.asof || new Date().toISOString(),
+          priceType: matched ? "LIVE" : personal.priceType,
           priceSource: d.source || "MOEX ISS",
         });
+        /* Пересобираем весь ряд и производные метрики, а не только последнюю точку. */
+        try {
+          await fetch("/api/series/rebuild", { method: "POST", headers: headers() });
+        } catch {
+          /* аналитика обновится при следующем пересчёте */
+        }
+        await load();
+      }
       setSyncMsg(
         matched
-          ? `Котировки обновлены: ${matched} из ${assets.filter((a) => a.kind !== "Кэш").length} (${d.source}).`
+          ? `Котировки обновлены: ${matched} из ${assets.filter((a) => a.kind !== "Кэш").length} (${d.source}).` +
+            (matched < assets.filter((a) => a.kind !== "Кэш").length
+              ? " Часть бумаг без свежей цены — использованы прежние цены."
+              : "")
           : "Свежих котировок не нашлось: цены из отчёта сохранены.",
       );
     } catch (e) {
@@ -625,23 +658,74 @@ function App() {
      календаря — иначе после ввода токена остаётся старая подсказка. */
   useEffect(() => {
     if (isDemo) return;
-    let alive = true;
-    fetch("/api/income/future", {
+    const ctrl = new AbortController();
+    fetch("/api/income/future?portfolioId=" + encodeURIComponent(activeId || ""), {
       headers: headers(),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(60000)]),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!alive || !d) return;
+        if (!d || ctrl.signal.aborted) return;
         setTokenConfigured(!!d.configured);
-        setFutureFromApi(d.reason === "ok" ? d.payments || [] : null);
-        setFutureNote(d.error ? d.message : "");
+        const list = Array.isArray(d.payments) ? d.payments : [];
+        /* Частичный прогноз — всё равно показываем: пустой ответ не равен нулю. */
+        setFutureFromApi(list.length || d.reason === "ok" || d.reason === "no-data" ? list : null);
+        setFutureNote(d.error || ["partial", "unavailable"].includes(d.reason) ? d.message || "" : "");
       })
       .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [isDemo, personal.asof, incomeVersion, page]);
+    return () => ctrl.abort();
+  }, [isDemo, activeId, personal.portfolioRevision, incomeVersion, page]);
+
+  /* Ближайшие выплаты грузим независимо от основного портфеля: тайм-аут
+     внешнего сервиса не блокирует шапку, позиции и переключение портфелей. */
+  useEffect(() => {
+    if (isDemo) return;
+    const ctrl = new AbortController();
+    fetch("/api/upcoming?days=365&portfolioId=" + encodeURIComponent(activeId || ""), {
+      headers: headers(),
+      signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(45000)]),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((ud) => {
+        if (!ud || ctrl.signal.aborted) return;
+        type RawUpcoming = {
+          id: string; ticker: string; title: string; type: string; date: string;
+          amount: number; basis?: "gross" | "net"; gross?: number | null; net?: number | null;
+          paymentDate?: string | null; recordDate?: string | null; paymentUnknown?: boolean;
+          source?: string;
+        };
+        setUpcoming(
+          (ud.items || []).map((x: RawUpcoming) => {
+            const net = paymentNet(x, tax);
+            return {
+            id: x.id,
+            ticker: x.ticker,
+            title: x.title,
+            type: x.type,
+            date: x.date,
+            amount: net,
+            basis: "net" as const,
+            gross: x.gross ?? (x.basis === "gross" ? x.amount : null),
+            net,
+            paymentDate: x.paymentDate,
+            recordDate: x.recordDate,
+            paymentUnknown: x.paymentUnknown,
+            source: x.source,
+            note:
+              x.paymentUnknown
+                ? "Дата выплаты не объявлена — показана дата фиксации"
+                : x.type === "Купон"
+                  ? "Купон по графику MOEX"
+                  : "Дивиденд по объявленной дате выплаты",
+          };
+          }),
+        );
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setUpcoming([]);
+      });
+    return () => ctrl.abort();
+  }, [isDemo, activeId, personal.portfolioRevision, incomeVersion, tax]);
 
   /* Котировки обновляются раз в 30 минут, пока идёт торговля (МСК 09:50-18:55).
      Ссылка на актуальный sync держим в ref: иначе эффект перезапускается
@@ -1047,6 +1131,23 @@ function App() {
             </div>
             )}
           </div>
+          {loadError && (
+            <div className="panel notice warning" role="alert">
+              <Info size={16} /> {loadError}
+              <button className="text-button" onClick={() => void load()}>
+                Повторить
+              </button>
+            </div>
+          )}
+          {offline && (
+            <div className="panel notice" role="status">
+              <Info size={16} />
+              Офлайн-режим: показан кэш${offline.at ? " от " + dateText(offline.at, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : ""}. Запись заблокирована до связи с сервером.
+              <button className="text-button" onClick={() => void load()}>
+                Обновить
+              </button>
+            </div>
+          )}
           {!demo ? (
             <div className="panel loading">
               {loadError ? (
@@ -1124,8 +1225,7 @@ function App() {
                       </span>
                       <b>{rub(isDemo ? 0 : upcomingNet)}</b>
                       <small>в год, после налога</small>
-                    </div>
-                  </div>
+                    </div>                  </div>
                   {goalCard}
                   <section className="panel top-assets">
                     <div className="panel-head">
@@ -1283,6 +1383,10 @@ function App() {
               )}
               {page === "analytics" && (
                 <>
+                  <div className="two-columns">
+                    <BetaPanel personal={personal} xirr={xirrValue.value} />
+                    <RealReturnPanel xirr={xirrRaw} />
+                  </div>
                   <div className="overview-grid">
                     <Balance
                       assets={assets}
@@ -1294,6 +1398,7 @@ function App() {
                       asof={isDemo ? demo.asof : personal.asof || demo.asof}
                       period={period}
                       onPeriod={setPeriod}
+                      datedSeries={isDemo ? undefined : personal.datedSeries}
                     />
                     <Allocation assets={assets} />
                   </div>
@@ -1349,7 +1454,7 @@ function App() {
                       {riskSeries.length > 2 ? (
                         Object.entries(
                           risk(riskSeries, personal.rf ?? 10),
-                        ).map(([k, v]) => (
+                        ).filter(([k]) => ["vol", "dd", "sharpe", "sortino"].includes(k)).map(([k, v]) => (
                           <div key={k} className="detail-row">
                             <span>
                               {
@@ -1362,8 +1467,8 @@ function App() {
                               }
                             </span>
                             <b>
-                              {num(v, 2)}
-                              {["vol", "dd"].includes(k) ? "%" : ""}
+                              {v == null ? "—" : num(Number(v), 2)}
+                              {v != null && ["vol", "dd"].includes(k) ? "%" : ""}
                             </b>
                           </div>
                         ))
@@ -1374,8 +1479,9 @@ function App() {
                       )}
                       <p className="notice">
                         <Info size={16} />
-                        Историческая доходность не гарантирует результат в
-                        будущем.
+                        Риск: минимум 3 точки, годовая база 252 торговых дня, downside-порог 0.
+                        Прочерк означает, что метрика не определена (например, нулевая волатильность),
+                        а не нулевой риск. Историческая доходность не гарантирует результат в будущем.
                       </p>
                     </section>
                   </div>
@@ -1396,10 +1502,6 @@ function App() {
                         data={isDemo ? [] : personal.monthly || []}
                       />
                     </section>
-                  </div>
-                  <div className="two-columns">
-                    <BetaPanel personal={personal} xirr={xirrValue.value} />
-                    <RealReturnPanel xirr={xirrRaw} />
                   </div>
                   <TaxPanel personal={personal} />
                 </>
@@ -1512,7 +1614,7 @@ function App() {
               ))}
               {page === "events" && !isDemo && <DividendHistory personal={personal} />}
               {page === "plan" && (
-                <Plan personal={personal} save={save} toast={setToast} />
+                <Plan personal={personal} save={save} toast={setToast} reload={() => void load()} />
               )}
               {page === "trades" && (
                 <OperationsList
@@ -1560,7 +1662,10 @@ function App() {
                           <Download size={15} /> Excel с операциями
                         </a>
                         <a className="secondary" href="/api/export/backup">
-                          <Download size={15} /> Бэкап JSON
+                          <Download size={15} /> Копия портфеля JSON
+                        </a>
+                        <a className="secondary" href="/api/export/backup/all">
+                          <Download size={15} /> Полный бэкап всех портфелей
                         </a>
                         <button className="secondary" onClick={() => window.print()}>
                           PDF (печать)
@@ -1568,10 +1673,12 @@ function App() {
                       </div>
                     </section>
                   </div>
-                  <ReportImport
-                    onImported={(next) => setPersonal(next as Personal)}
-                    onToast={setToast}
-                  />
+                  <Suspense fallback={<div className="panel loading">Загружаем импорт отчёта…</div>}>
+                    <ReportImport
+                      onImported={async () => { await load(); }}
+                      onToast={setToast}
+                    />
+                  </Suspense>
                   <section className="panel padded">
                     <h2>История импорта</h2>
                     {personal.reports?.length ? (
@@ -1601,6 +1708,7 @@ function App() {
               )}
               {page === "ai" && (
                 <Assistant
+                  key={personal.portfolioId || "none"}
                   onOpenSettings={() => navigate("settings")}
                   onToast={setToast}
                 />
@@ -1625,7 +1733,7 @@ function App() {
                     syncMsg={syncMsg}
                     onTokenChange={() => setIncomeVersion((v) => v + 1)}
                   />
-                  <SyncPanel personal={personal} save={save} reload={() => void load()} toast={setToast} />
+                  <SyncPanel key={personal.portfolioId || "none"} personal={personal} save={save} reload={() => void load()} toast={setToast} />
                   <AiPanel onConfigured={() => setToast("ИИ подключён")} />
                   <SettingsForm
                     personal={personal}
@@ -1701,16 +1809,18 @@ function App() {
       </nav>
       {modal === "import" && demo && (
         <Modal title="Импорт брокерского отчёта" onClose={close}>
-          <Importer
-            demo={demo}
-            personal={personal}
-            onSave={async (p) => {
-              await save(p);
-              close();
-              navigate("portfolio");
-              setToast("Отчёт импортирован. Ваш портфель готов.");
-            }}
-          />
+          <Suspense fallback={<div className="panel loading">Загружаем импортёр…</div>}>
+            <Importer
+              demo={demo}
+              personal={personal}
+              onSave={async (p) => {
+                await save(p);
+                close();
+                navigate("portfolio");
+                setToast("Отчёт импортирован. Ваш портфель готов.");
+              }}
+            />
+          </Suspense>
         </Modal>
       )}
       {modal === "portfolio" && (
@@ -1850,6 +1960,7 @@ function App() {
             ],
             ["Сектор", selected.sector],
             ["Лот", num(selected.lot || 1) + " шт."],
+            ...(selected.priceType ? [["Тип цены", selected.priceType === "PREVPRICE" ? "Закрытие предыдущего дня" : selected.priceType]] : []),
             ...(selected.isin ? [["ISIN", selected.isin]] : []),
           ].map(([k, v]) => (
             <div className="detail-row" key={k}>
@@ -1858,7 +1969,7 @@ function App() {
             </div>
           ))}
           <h3 className="subhead">Ближайшие выплаты</h3>
-          {upcoming.filter((e) => e.ticker === selected.ticker).length ? (
+          {!isDemo && upcoming.filter((e) => e.ticker === selected.ticker).length ? (
             upcoming
               .filter((e) => e.ticker === selected.ticker)
               .slice(0, 3)
@@ -1876,29 +1987,36 @@ function App() {
           )}
         </Modal>
       )}
-      {modal === "event" && event && (
-        <Modal title="Предстоящая выплата" onClose={close}>
+      {modal === "event" && event && (() => {
+        const evNet = event.basis === "gross" ? paymentNet(event, tax) : event.amount;
+        const evStatus = event.date <= asofDate ? "Выплачено / в истории" : "Ожидается";
+        return (
+        <Modal title={event.date <= asofDate ? "Выплата" : "Предстоящая выплата"} onClose={close}>
           <span className="feature-icon violet">
             <CalendarClock />
           </span>
           <h2>{event.title}</h2>
           <p className="modal-description">{event.note}</p>
           <div className="asset-total">
-            +{rub(event.amount * (1 - tax / 100))}
+            +{rub(Math.abs(evNet))}
           </div>
           {[
             [
-              "Дата выплаты",
-              dateText(event.date, {
+              event.paymentUnknown ? "Дата фиксации (дата выплаты не объявлена)" : "Дата выплаты",
+              dateText(event.paymentDate || event.date, {
                 day: "numeric",
                 month: "long",
                 year: "numeric",
               }),
             ],
+            ...(event.recordDate && event.recordDate !== (event.paymentDate || event.date)
+              ? [["Дата фиксации", dateText(event.recordDate, { day: "numeric", month: "long", year: "numeric" })]]
+              : []),
             ["Бумага", event.ticker],
             ["Тип", event.type],
-            ["Налог", tax ? tax + "%" : "Не учтён"],
-            ["Статус", "Ожидается"],
+            ["Налог", event.basis === "net" ? "Уже учтён в сумме источника" : tax ? tax + "%" : "Не учтён"],
+            ["Источник", event.source || (isDemo ? "Демо" : "Отчёт / прогноз")],
+            ["Статус", evStatus],
           ].map(([k, v]) => (
             <div className="detail-row" key={k}>
               <span>{k}</span>
@@ -1907,10 +2025,13 @@ function App() {
           ))}
           <p className="notice">
             <Info size={16} />
-            Демонстрационное событие, не прогноз выплаты.
+            {isDemo
+              ? "Демонстрационное событие, не прогноз выплаты."
+              : "Прогноз выплаты: итоговая сумма зависит от решения эмитента и удержанного налога."}
           </p>
         </Modal>
-      )}
+        );
+      })()}
       {modal === "notifications" && (
         <Modal title="Уведомления" onClose={close}>
           {events.length ? (
@@ -2001,10 +2122,24 @@ const opTone = (type: string) =>
     ? "green"
     : type === "Продажа" || type === "Вывод"
       ? "peach"
-      : type === "Дивиденд" || type === "Купон"
+      : type === "Дивиденд" || type === "Дивиденды" || type === "Купон"
         ? "blue"
         : "violet";
-const incomeTypes = ["Дивиденд", "Купон", "Амортизация", "Погашение"];
+const moneyInCurrency = (amount: number, currency: string) => {
+  const cur = (currency || "RUB").toUpperCase();
+  if (cur === "RUB") return rub(amount, 2);
+  try {
+    return new Intl.NumberFormat("ru-RU", {
+      style: "currency",
+      currency: cur === "SUR" ? "RUB" : cur,
+      maximumFractionDigits: 2,
+      minimumFractionDigits: 2,
+    }).format(amount);
+  } catch {
+    return num(amount, 2) + " " + cur;
+  }
+};
+const incomeTypes = ["Дивиденд", "Дивиденды", "Купон", "Амортизация", "Погашение"];
 function OperationsList({
   ops,
   trades,
@@ -2030,7 +2165,7 @@ function OperationsList({
           ticker: t.ticker,
           quantity: t.quantity,
           price: t.price,
-          amount: t.quantity * t.price,
+          amount: t.type === "Покупка" || t.type === "BUY" ? -t.quantity * t.price : t.quantity * t.price,
           fee: 0,
           currency: "RUB",
         }))
@@ -2106,8 +2241,21 @@ function OperationsList({
                 </small>
               </div>
               <strong className={o.amount < 0 ? "" : "positive"}>
-                {o.amount < 0 ? "−" : "+"}
-                {rub(Math.abs(o.amount), 2)}
+                {(() => {
+                  const original = (o as OpItem & { amountOriginal?: number }).amountOriginal;
+                  const base = original !== undefined && original !== null ? original : o.amount;
+                  const cur = String(o.currency || "RUB").toUpperCase();
+                  const sign = base < 0 ? "−" : "+";
+                  return (
+                    <>
+                      {sign}
+                      {moneyInCurrency(Math.abs(base), cur)}
+                      {cur !== "RUB" && o.amount !== 0 && original !== undefined && original !== null && (
+                        <small className="muted"> · {rub(Math.abs(o.amount), 2)}</small>
+                      )}
+                    </>
+                  );
+                })()}
               </strong>
             </div>
           ))}

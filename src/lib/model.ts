@@ -10,6 +10,8 @@ export type Asset = {
   figi?: string;
   isin?: string;
   lot?: number;
+  priceType?: string;
+  priceTime?: string;
 };
 export type EventItem = {
   id: string;
@@ -19,6 +21,14 @@ export type EventItem = {
   date: string;
   amount: number;
   note: string;
+  basis?: "gross" | "net";
+  gross?: number | null;
+  net?: number | null;
+  withheld?: number;
+  paymentDate?: string | null;
+  recordDate?: string | null;
+  paymentUnknown?: boolean;
+  source?: string;
 };
 export type Trade = {
   ticker: string;
@@ -57,6 +67,18 @@ export type OpItem = {
   currency: string;
   /** false — движение денег внутри счёта (расчёт по сделке, комиссия, налог). */
   external?: boolean;
+  /** Денежный эффект операции; у сделки с отдельным расчётом может быть 0. */
+  cashDelta?: number;
+  externalFlow?: number;
+  gross?: number;
+  accruedInterest?: number;
+  tax?: number;
+  source?: string;
+  accountId?: string;
+  externalId?: string;
+  time?: string;
+  amountOriginal?: number;
+  amountRub?: number | null;
 };
 /** Границы периода графика и сумма пополнений внутри него. */
 export type PeriodMeta = {
@@ -74,6 +96,15 @@ export type FuturePayment = {
   type: string;
   amount: number;
   note?: string;
+  basis?: "gross" | "net";
+  gross?: number | null;
+  net?: number | null;
+  withheld?: number;
+  perUnit?: number;
+  source?: string;
+  paymentDate?: string | null;
+  recordDate?: string | null;
+  paymentUnknown?: boolean;
 };
 /** Фактическая выплата из отчёта брокера. */
 export type IncomeItem = {
@@ -101,6 +132,13 @@ export type GoalItem = {
 export type TargetItem = { ticker: string; weight: number };
 export type WatchItem = { ticker: string; note: string; target: number | null; added: string };
 export type Personal = {
+  portfolioId?: string;
+  portfolioRevision?: number;
+  datedSeries?: Record<string, { date: string; value: number; adj: number }[]>;
+  analyticsStatus?: string;
+  analyticsCoverage?: { instruments: number; withHistory: number; status: string };
+  snapshotComplete?: boolean;
+  cashBalances?: Record<string, number>;
   holdings?: Asset[];
   trades?: Trade[];
   ops?: OpItem[];
@@ -131,6 +169,8 @@ export type Personal = {
   /** Настройка автообновления данных. */
   refresh?: { enabled: boolean; hours: number; minutes: number };
   priceSource?: string;
+  priceType?: string;
+  priceTime?: string;
   cash?: number;
   cashFx?: Record<string, number>;
   fx?: { date: string | null; USD: number | null; CNY: number | null; EUR: number | null; source: string | null };
@@ -150,6 +190,9 @@ export type Personal = {
   first?: string;
   importedAt?: string;
   source?: string;
+  broker?: string;
+  operationsComplete?: boolean;
+  operationsReason?: string;
 };
 /* Неразрывный пробел перед ₽: символ не должен переноситься на новую строку. */
 export const rub = (v: number, d = 0) =>
@@ -265,27 +308,26 @@ export function forecast(total: number, g: Goal) {
 const TRADING_DAYS = 252;
 
 export function risk(series: number[], rf: number) {
-  const r = series.slice(1).map((v, i) => v / series[i] - 1);
-  const avg = r.reduce((a, b) => a + b, 0) / r.length;
-  /* Масштаб годовой, а не «на длину окна»: иначе короткая история
-     занижает волатильность, а Шарп уезжает. */
-  const vol =
-    Math.sqrt(
-      r.reduce((s, n) => s + (n - avg) ** 2, 0) / Math.max(r.length - 1, 1),
-    ) * Math.sqrt(TRADING_DAYS);
-  const down =
-    Math.sqrt(r.reduce((s, n) => s + Math.min(n, 0) ** 2, 0) / r.length) *
-    Math.sqrt(TRADING_DAYS);
-  let peak = series[0],
-    dd = 0;
-  for (const v of series) {
-    peak = Math.max(peak, v);
-    dd = Math.min(dd, v / peak - 1);
+  if (!Array.isArray(series) || series.length < 3) {
+    return { vol: null, dd: null, sharpe: null, sortino: null, minPoints: 3 };
   }
+  const r = series.slice(1).map((v, i) => v / series[i] - 1).filter(Number.isFinite);
+  if (r.length < 2) return { vol: null, dd: null, sharpe: null, sortino: null, minPoints: 3 };
+  const avg = r.reduce((a, b) => a + b, 0) / r.length;
+  const vol = Math.sqrt(r.reduce((s, n) => s + (n - avg) ** 2, 0) / Math.max(r.length - 1, 1)) * Math.sqrt(TRADING_DAYS);
+  const down = Math.sqrt(r.reduce((s, n) => s + Math.min(n, 0) ** 2, 0) / r.length) * Math.sqrt(TRADING_DAYS);
+  let peak = series[0], dd = 0;
+  for (const v of series) {
+    if (!Number.isFinite(v)) continue;
+    peak = Math.max(peak, v);
+    if (peak > 0) dd = Math.min(dd, v / peak - 1);
+  }
+  const excess = avg * TRADING_DAYS - rf / 100;
   return {
     vol: vol * 100,
     dd: dd * 100,
-    sharpe: vol ? (avg * TRADING_DAYS - rf / 100) / vol : 0,
-    sortino: down ? (avg * TRADING_DAYS - rf / 100) / down : 0,
+    sharpe: vol > 1e-9 ? excess / vol : null,
+    sortino: down > 1e-9 ? excess / down : null,
+    minPoints: 3,
   };
 }

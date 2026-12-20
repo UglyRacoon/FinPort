@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ArrowRight, CalendarDays, HelpCircle, Info, Layers3 } from "lucide-react";
 import {
   type Asset,
@@ -8,6 +8,7 @@ import {
   num,
   dateText,
 } from "../lib/model";
+import { addMonthsCalendar, paymentGross, paymentNet } from "../lib/calc";
 
 type Passive = {
   gross: number;
@@ -258,9 +259,9 @@ export default function IncomeSection({
     return m;
   }, [holdings]);
 
-  const net = (v: number) => v * (1 - taxRate / 100);
   const pastNet = (e: EventItem) => e.amount;
-  const futNet = (f: FuturePayment) => net(f.amount);
+  const futNet = useCallback((f: FuturePayment) => paymentNet(f, taxRate), [taxRate]);
+  const futGross = useCallback((f: FuturePayment) => paymentGross(f), []);
 
   const matchType = (t: string) =>
     type === "Все" ||
@@ -299,10 +300,13 @@ export default function IncomeSection({
       map.set(key, cur);
     };
     const cutoff = Date.parse((asof || "2100-01-01") + "T12:00:00Z");
+    const fromDate = addMonthsCalendar(asof || "2100-01-01", -12);
+    const fromMs = Date.parse(fromDate + "T12:00:00Z");
     for (const e of events) {
       /* Амортизации и погашения — возврат номинала, а не доход. */
       if (!["Дивиденды", "Купон"].includes(e.type)) continue;
-      if (Date.parse(e.date + "T12:00:00Z") < cutoff - 365 * 86400e3) continue;
+      const t = Date.parse(e.date + "T12:00:00Z");
+      if (!(t > fromMs && t <= cutoff)) continue;
       add(e.ticker, pastNet(e), "past");
     }
     for (const f of future) add(f.ticker, futNet(f), "future");
@@ -318,7 +322,7 @@ export default function IncomeSection({
               .reduce((s, x) => s + x.value, 0);
     }
     return [...map.values()];
-  }, [events, future, group, nameOf, holdings, asof, taxRate]);
+  }, [events, future, group, nameOf, holdings, asof, futNet]);
 
   /* --- списки --- */
   const futureRows = future
@@ -515,6 +519,13 @@ export default function IncomeSection({
                         type: f.type,
                         date: f.date,
                         amount: futNet(f),
+                        basis: "net",
+                        gross: futGross(f),
+                        net: futNet(f),
+                        paymentDate: f.paymentDate,
+                        recordDate: f.recordDate,
+                        paymentUnknown: f.paymentUnknown,
+                        source: f.source,
                         note: f.note || "Объявленная выплата",
                       })
                     }

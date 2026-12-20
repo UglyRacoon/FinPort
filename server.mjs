@@ -13,13 +13,21 @@
  *   FinPort.data.json  — снимок импорта, подставленный при сборке
  */
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync, existsSync, statSync, copyFileSync, readdirSync, unlinkSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync } from "node:fs";
 import { dirname, join, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import https from "node:https";
 import { spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
+import { createStorage, StoreError, SCHEMA_VERSION, emptyPortfolioData } from "./server/storage.mjs";
+import {
+  canonicalType as ledgerCanonicalType,
+  dedupeIncoming,
+  mergeImport as ledgerMergeImport,
+  taxReport as ledgerTaxReport,
+  rebalanceOf as ledgerRebalanceOf,
+} from "./server/ledger.mjs";
 
 /* Сборщик одноместного файла подставляет сюда интерфейс и снимок импорта. */
 const EMBEDDED_UI = null; /*__UI__*/
@@ -38,11 +46,11 @@ const OPEN = !argv.includes("--no-open");
 /* Доступ с телефона в той же сети: --lan слушает все интерфейсы. */
 const LAN = argv.includes("--lan");
 
-const STORE = join(HERE, "FinPort.store.json");
-const ENVFILE = join(HERE, "FinPort.env");
-const DEVICEFILE = join(HERE, "FinPort.device");
+const STORE = process.env.FINPORT_STORE || join(HERE, "FinPort.store.json");
+const ENVFILE = process.env.FINPORT_ENV || join(HERE, "FinPort.env");
+const DEVICEFILE = process.env.FINPORT_DEVICE || join(HERE, "FinPort.device");
 const DIST = resolve(HERE, "dist");
-const ROOT = HERE;
+const ROOT = process.env.FINPORT_ROOT || HERE;
 
 /* Ключ устройства: выдаётся сервером и проверяется на каждом запросе к API.
    Без него любой процесс на машине (а с --lan — любое устройство в сети)
@@ -199,145 +207,82 @@ const seeded = () =>
   EMBEDDED_DATA || readJson(join(ROOT, "data", "portfolio.json")) || {};
 const demoData = () =>
   EMBEDDED_DEMO || readJson(join(ROOT, "public", "demo-snapshot.json")) || null;
-const store = () => readJson(STORE) || null;
-
-/* Данные, которых нет в сохранённом портфеле (например, новые поля после
-   обновления приложения), подтягиваем из снимка импорта, не затирая правоk. */
-const BAKED_KEYS = [
-  "holdings",
-  "ops",
-  "income",
-  "events",
-  "future",
-  "series",
-  "seriesAdj",
-  "periodMeta",
-  "monthly",
-  "totals",
-  "fx",
-  "asof",
-  "first",
-  "priceSource",
-  "mode",
-];
 /* ------------------------------- портфели (несколько на приложение) --- */
 const ICONS = ["💼", "🚀", "🏦", "📈", "🧭", "🪙", "🏠", "🎯", "🌱", "⚡"];
 
-function storeDoc() {
-  const raw = store();
-  if (!raw) return { version: 2, activeId: "", portfolios: [] };
-  if (Array.isArray(raw.portfolios)) {
-    const portfolios = raw.portfolios.map((x, i) => ({
-      id: x.id || "p" + (i + 1),
-      name: x.name || "Портфель " + (i + 1),
-      icon: x.icon || "💼",
-      description: x.description || "",
-      data: x.data || {},
-    }));
-    const active = portfolios.find((p) => p.id === raw.activeId) || portfolios[0];
-    return { version: 2, activeId: active?.id || "", portfolios };
-  }
-  /* Старый формат: один плоский портфель — заворачиваем, ничего не теряя. */
-  return {
-    version: 2,
-    activeId: "p1",
-    portfolios: [
-      {
-        id: "p1",
-        name: raw.name || "Мой портфель",
-        icon: raw.icon || "💼",
-        description: raw.description || "",
-        data: raw,
-      },
-    ],
-  };
-}
+const storage = createStorage({
+  storePath: STORE,
+  seed: () => {
+    if (process.env.FINPORT_NO_SEED) return null;
+    const s = seeded();
+    return s && typeof s === "object" && Object.keys(s).length ? s : null;
+  },
+});
 
-const activePortfolio = (doc, id) =>
-  doc.portfolios.find((p) => p.id === (id || doc.activeId)) || doc.portfolios[0] || null;
+const storeDoc = () => storage.doc();
+
+const activePortfolio = (doc, id) => {
+  const wanted = id || doc.activeId;
+  if (!wanted) return doc.portfolios[0] || null;
+  return doc.portfolios.find((p) => p.id === wanted) || null;
+};
 
 function hydrate(id) {
   const doc = storeDoc();
   const current = activePortfolio(doc, id);
-  const baked = seeded() || {};
-  const stored = current?.data || {};
-  const out = { ...stored };
-  for (const key of BAKED_KEYS)
-    if (out[key] === undefined && baked[key] !== undefined) out[key] = baked[key];
-  out.portfolioId = current?.id || "";
+  if (!current) {
+    if (doc.portfolios.length && id) {
+      throw new StoreError("PORTFOLIO_NOT_FOUND", "Портфель не найден", 404);
+    }
+    return {};
+  }
+  const out = { ...(current.data || {}) };
+  out.portfolioId = current.id;
+  out.portfolioRevision = current.revision || 0;
   return out;
 }
 
-function saveStore(p, id) {
-  const doc = storeDoc();
-  let current = activePortfolio(doc, id);
-  if (!current) {
-    current = { id: "p1", name: "Мой портфель", icon: "💼", description: "", data: {} };
-    doc.portfolios.push(current);
-    doc.activeId = "p1";
-  }
-  const { portfolioId, ...clean } = p || {};
-  current.data = clean;
-  try {
-    if (existsSync(STORE)) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      copyFileSync(STORE, `${STORE}.bak-${stamp}`);
-      const backups = readdirSync(HERE)
-        .filter((f) => f.startsWith("FinPort.store.json.bak-"))
-        .sort()
-        .reverse();
-      for (const old of backups.slice(20)) {
-        try {
-          unlinkSync(join(HERE, old));
-        } catch {
-          /* уже удалён */
-        }
-      }
-    }
-  } catch {
-    /* бэкап не критичен для записи */
-  }
-  writeFileSync(STORE, JSON.stringify(doc), "utf8");
-  return clean;
+function saveStore(p, id, options = {}) {
+  const data = p || {};
+  const explicitId = id || data.portfolioId || undefined;
+  return storage.savePortfolio(explicitId, data, {
+    expectedRevision: options.expectedRevision ?? data.portfolioRevision,
+  });
 }
 
 function storeMeta(doc) {
   return doc.portfolios.map((p) => {
-    const h = p.data.holdings || [];
+    const h = p.data?.holdings || [];
     return {
       id: p.id,
       name: p.name,
       icon: p.icon,
       description: p.description,
+      revision: p.revision || 0,
       total: Math.round(h.reduce((acc, x) => acc + (Number(x.value) || 0), 0) * 100) / 100,
       positions: h.filter((x) => x.kind !== "Кэш").length,
-      asof: p.data.asof || "",
-      mode: p.data.mode || "",
+      asof: p.data?.asof || "",
+      mode: p.data?.mode || "",
     };
   });
 }
 
 function createPortfolio({ name, icon, description }) {
-  const doc = storeDoc();
-  const next = {
-    id: "p" + (doc.portfolios.length + 1) + "-" + Date.now().toString(36).slice(-4),
-    name: String(name || "Новый портфель").slice(0, 60),
+  return storage.createPortfolio({
+    name,
     icon: ICONS.includes(icon) ? icon : "💼",
-    description: String(description || "").slice(0, 160),
-    data: { mode: "imported", holdings: [], ops: [], income: [], source: "Новый портфель" },
-  };
-  doc.portfolios.push(next);
-  doc.activeId = next.id;
-  writeFileSync(STORE, JSON.stringify(doc), "utf8");
-  return next;
+    description,
+    data: emptyPortfolioData(),
+  });
 }
 
 /* -------------------------------------------- котировки MOEX (без токена) --- */
-const MOEX_API = "https://iss.moex.com/iss";
+const MOEX_API = process.env.FINPORT_MOEX_API || "https://iss.moex.com/iss";
 const isBondTicker = (t) => /^RU000|^SU/.test(t);
 
 let fxCache = { at: 0, USD: null, CNY: null };
 async function cbrRates() {
+  if (process.env.FINPORT_OFFLINE) return fxCache;
   if (fxCache.at && Date.now() - fxCache.at < 6 * 3600e3) return fxCache;
   try {
     const r = await fetch("https://www.cbr-xml-daily.ru/daily_json.js", {
@@ -389,9 +334,8 @@ async function moexQuotes(holdings) {
       );
       if (!r.ok) continue;
       const d = await r.json();
-      const columns = d.securities?.columns;
-      const data = d.securities?.data;
-      if (!data) continue;
+      const columns = d.securities?.columns || [];
+      const data = d.securities?.data || [];
       const ix = (n) => columns.indexOf(n);
       const iSec = ix("SECID");
       const iLast = ix("LAST");
@@ -400,13 +344,41 @@ async function moexQuotes(holdings) {
       const iUnit = ix("FACEUNIT");
       const iNkd = ix("ACCRUEDINT");
       for (const row of data) {
-        raw.set(row[iSec], {
+        if (iSec < 0) continue;
+        const sec = row[iSec];
+        const prev = raw.get(sec) || {};
+        raw.set(sec, {
+          ...prev,
+          board,
           last: iLast >= 0 ? row[iLast] : null,
-          prev: iPrev >= 0 ? row[iPrev] : null,
-          face: iFace >= 0 ? row[iFace] : null,
-          unit: iUnit >= 0 ? row[iUnit] : null,
-          nkd: iNkd >= 0 ? row[iNkd] : null,
+          prev: iPrev >= 0 ? row[iPrev] : prev.prev ?? null,
+          face: iFace >= 0 ? row[iFace] : prev.face ?? null,
+          unit: iUnit >= 0 ? row[iUnit] : prev.unit ?? null,
+          nkd: iNkd >= 0 ? row[iNkd] : prev.nkd ?? null,
         });
+      }
+      /* Последняя сделка может быть только в блоке marketdata (в securities
+         тогда лежит PREVPRICE). Сопоставляем по SECID и доске. */
+      const mColumns = d.marketdata?.columns || [];
+      const mData = d.marketdata?.data || [];
+      const mIx = (n) => mColumns.indexOf(n);
+      const mSec = mIx("SECID");
+      const mLast = mIx("LAST");
+      const mMarket = mIx("MARKETPRICE");
+      const mTime = mIx("SYSTIME");
+      const mDate = mIx("VALTRADEDATE");
+      for (const row of mData) {
+        if (mSec < 0) continue;
+        const sec = row[mSec];
+        if (raw.size && !raw.has(sec)) continue;
+        const prev = raw.get(sec) || { board };
+        const lastVal = (mLast >= 0 ? Number(row[mLast]) : 0) || (mMarket >= 0 ? Number(row[mMarket]) : 0);
+        if (lastVal > 0) {
+          prev.last = lastVal;
+          prev.priceType = mLast >= 0 && Number(row[mLast]) > 0 ? "LAST" : "MARKETPRICE";
+          prev.priceTime = [mDate >= 0 ? row[mDate] : "", mTime >= 0 ? row[mTime] : ""].filter(Boolean).join(" ") || null;
+        }
+        raw.set(sec, prev);
       }
     } catch {
       /* доска недоступна — берём остальные */
@@ -424,7 +396,8 @@ async function moexQuotes(holdings) {
     const r = bond ? rateOf(q.unit) : 1;
     const conv = (v) =>
       v == null || !r ? null : bond ? (v / 100) * (q.face || 1000) * r : v;
-    const cleanRub = conv(q.last) ?? conv(q.prev);
+    const usingLast = q.last != null && conv(q.last) > 0;
+    const cleanRub = usingLast ? conv(q.last) : conv(q.prev);
     if (!(cleanRub > 0)) continue;
     /* НКД — часть грязной цены: без него облигация в портфеле стоит дешевле,
        чем её реально можно продать. В MOEX ACCRUEDINT приходит на 1 бумагу. */
@@ -438,6 +411,9 @@ async function moexQuotes(holdings) {
       cleanRub: Math.round(cleanRub * 1e4) / 1e4,
       nkd: Math.round(nkdPer * 10000) / 10000,
       prevCloseRub: prev == null ? null : Math.round(prev * 1e4) / 1e4,
+      priceType: usingLast ? (q.priceType || "LAST") : "PREVPRICE",
+      priceTime: usingLast ? q.priceTime || null : null,
+      currency: "RUB",
     });
   }
   quoteCache.at = Date.now();
@@ -531,7 +507,7 @@ async function resolveFigi(h, token) {
   );
 }
 
-async function futurePayments(token, holdings) {
+async function futurePayments(token, holdings, state = { failed: [] }) {
   if (!token || !holdings?.length) return [];
   const today = new Date().toISOString().slice(0, 10);
   const limit = new Date(Date.now() + 365 * 86400e3).toISOString().slice(0, 10);
@@ -558,13 +534,22 @@ async function futurePayments(token, holdings) {
               if (!inWindow(date, today, limit)) continue;
               const per = value(e.payOneBond);
               if (!(per > 0)) continue;
+              const qty = Number(h.quantity) || 0;
+              const amount = Math.round(per * qty * 100) / 100;
               out.push({
                 id: "cpn-" + h.ticker + "-" + date,
                 date,
                 ticker: h.ticker,
                 title: h.name || h.ticker,
                 type: "Купон",
-                amount: Math.round(per * h.quantity * 100) / 100,
+                basis: "gross",
+                gross: amount,
+                net: null,
+                withheld: 0,
+                amount,
+                perUnit: per,
+                source: "Т-Инвест",
+                paymentDate: date || null,
                 note: "Купон по облигации · " + Math.round(per * 100) / 100 + " ₽ на бумагу",
               });
             }
@@ -578,23 +563,34 @@ async function futurePayments(token, holdings) {
             const marked = divs.filter((x) => x.regularity);
             for (const x of marked.length ? marked : divs) {
               const date = String(x.paymentDate || "").slice(0, 10);
-              const net = value(x.dividendNet ?? x.dividend);
-              if (!(net > 0)) continue;
+              const hasNet = x.dividendNet != null;
+              const one = value(hasNet ? x.dividendNet : x.dividend);
+              if (!(one > 0)) continue;
+              const amount = Math.round(one * h.quantity * 100) / 100;
               out.push({
                 id: "div-" + h.ticker + "-" + date,
                 date,
                 ticker: h.ticker,
                 title: h.name || h.ticker,
                 type: "Дивиденды",
-                amount: Math.round((net / 0.87) * h.quantity * 100) / 100,
+                basis: hasNet ? "net" : "gross",
+                gross: hasNet ? null : amount,
+                net: hasNet ? amount : null,
+                withheld: 0,
+                amount,
+                perUnit: one,
+                source: "Т-Инвест",
+                recordDate: String(x.lastBuyDate || "").slice(0, 10) || null,
+                paymentDate: date || null,
                 note:
                   "Объявленный дивиденд" +
                   (x.regularity ? " · " + String(x.regularity).toLowerCase() : ""),
               });
             }
           }
-        } catch {
-          /* по одной бумаге нет данных — не роняем весь прогноз */
+        } catch (e) {
+          /* по одной бумаге нет данных — помечаем неполноту, но не роняем прогноз */
+          state.failed.push({ ticker: h.ticker, error: e?.message || String(e) });
         }
       }
     }),
@@ -610,21 +606,22 @@ async function futurePayments(token, holdings) {
 /* Аналитика: история MOEX, кривая портфеля, индекс, инфляция, налоги. */
 /* ------------------------------------------------------------------ */
 
-const MOEX_BOARDS = [
-  ["stock", "shares", "TQBR"],
-  ["stock", "shares", "TQTF"],
-  ["stock", "bonds", "TQOB"],
-  ["stock", "bonds", "TQCB"],
-];
-
 const histCache = new Map();
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 /** Дневные закрытия бумаги с MOEX (цена в рублях; для облигаций — % номинала). */
-async function moexHistory(secid, from, till = todayIso()) {
+async function moexHistory(secid, from, till = todayIso(), coverage = null) {
   const key = secid + "|" + from + "|" + till;
   const hit = histCache.get(key);
-  if (hit && Date.now() - hit.at < 6 * 3600e3) return hit.rows;
+  if (hit && Date.now() - hit.at < 6 * 3600e3) {
+    if (coverage && hit.complete === false) {
+      coverage.complete = false;
+      coverage.reason = hit.reason || "неполная история из кэша";
+    }
+    return hit.rows;
+  }
+  let complete = true;
+  let reason = "";
   const bond = isBondTicker(secid);
   const boards = bond
     ? [["stock", "bonds", "TQOB"], ["stock", "bonds", "TQCB"]]
@@ -640,8 +637,19 @@ async function moexHistory(secid, from, till = todayIso()) {
         const url =
           `${MOEX_API}/history/engines/${engine}/markets/${market}/boards/${board}/securities/${secid}.json` +
           `?from=${cursor}&till=${till}&iss.meta=off&iss.only=history&history.columns=TRADEDATE,CLOSE,LEGALCLOSEPRICE`;
-        const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
-        if (!r.ok) break;
+        let r;
+        try {
+          r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        } catch (e) {
+          complete = false;
+          reason = "сеть недоступна: " + (e?.message || String(e));
+          break;
+        }
+        if (!r.ok) {
+          complete = false;
+          reason = "HTTP " + r.status;
+          break;
+        }
         const d = await r.json();
         const cols = d.history?.columns || [];
         const iDate = cols.indexOf("TRADEDATE");
@@ -656,18 +664,31 @@ async function moexHistory(secid, from, till = todayIso()) {
         const last = pageRows.length ? pageRows[pageRows.length - 1][iDate] : "";
         if (pageRows.length < 100 || !last || last >= till) break;
         const next = new Date(Date.parse(last + "T12:00:00Z") + 86400e3).toISOString().slice(0, 10);
-        if (next <= cursor) break;
+        if (next <= cursor) {
+          complete = false;
+          reason = "повтор курсора";
+          break;
+        }
         cursor = next;
+        if (page === 39) {
+          complete = false;
+          reason = "достигнут лимит 40 страниц";
+        }
       }
       if (acc.length) {
         rows = acc;
         break;
       }
-    } catch {
-      /* следующая доска */
+    } catch (e) {
+      complete = false;
+      reason = e?.message || String(e);
     }
   }
-  histCache.set(key, { at: Date.now(), rows });
+  histCache.set(key, { at: Date.now(), rows, complete, reason });
+  if (coverage && !complete) {
+    coverage.complete = false;
+    coverage.reason = reason || "история неполная";
+  }
   return rows;
 }
 
@@ -698,136 +719,188 @@ async function imoexHistory(from) {
 
 /** Пересборка кривой стоимости из операций и истории котировок. */
 async function buildSeries(personal) {
-  const totalNow = (personal.holdings || []).reduce((acc, h) => acc + (Number(h.value) || 0), 0);
-  const ops = [...(personal.ops || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const ops = [...(personal.ops || [])].sort((a, b) => {
+    const da = String(a.date || "");
+    const db = String(b.date || "");
+    return da.localeCompare(db) || String(a.time || "").localeCompare(String(b.time || ""));
+  });
   const holdings = (personal.holdings || []).filter((h) => h.kind !== "Кэш" && h.ticker);
-  if (!ops.length || !holdings.length) return null;
-  const first = String(ops[0].date).slice(0, 10);
+  if (!holdings.length && !ops.length) return null;
+  const first = String(ops[0]?.date || personal.first || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(first)) return null;
   const till = todayIso();
+  const tickers = new Set();
+  for (const h of holdings) if (h.ticker) tickers.add(h.ticker);
+  for (const o of ops) {
+    if (!o.ticker) continue;
+    const t = canonicalType(o.type);
+    if (t === "BUY" || t === "SELL" || t === "SPLIT" || t === "AMORTISATION" || t === "REPAYMENT_FULL")
+      tickers.add(o.ticker);
+  }
   const hist = new Map();
+  let historyPartial = false;
+  const historyReasons = [];
   await Promise.all(
-    holdings.map(async (h) => {
-      const rows = await moexHistory(h.ticker, first, till);
-      if (rows.length) hist.set(h.ticker, new Map(rows.map((x) => [x.date, x.close])));
+    [...tickers].map(async (ticker) => {
+      try {
+        const meta = { complete: true, reason: "" };
+        const rows = await moexHistory(ticker, first, till, meta);
+        if (rows.length) hist.set(ticker, new Map(rows.map((x) => [x.date, x.close])));
+        if (!meta.complete) {
+          historyPartial = true;
+          historyReasons.push(ticker + ": " + meta.reason);
+        }
+      } catch (e) {
+        historyPartial = true;
+        historyReasons.push(ticker + ": " + (e?.message || String(e)));
+      }
     }),
   );
-  if (!hist.size) return null;
-  const dates = [...new Set([...hist.values()].flatMap((m) => [...m.keys()]))].sort();
-  const cashStart = Number(personal.totals?.cash ?? 0);
+  const allHistDates = [...new Set([...hist.values()].flatMap((m) => [...m.keys()]))]
+    .filter((d) => d >= first && d <= till);
+  const opDates = [...new Set(ops.map((o) => String(o.date || "").slice(0, 10)).filter((d) => d >= first && d <= till))];
+  const dates = [...new Set([...allHistDates, ...opDates])].sort();
+  if (!dates.length) return null;
+  const faceOf = new Map(holdings.map((h) => [h.ticker, h.face ?? (isBondTicker(h.ticker) ? 1000 : 1)]));
   const qty = new Map();
   const lastPx = new Map();
-  const faceOf = new Map(holdings.map((h) => [h.ticker, h.face ?? (isBondTicker(h.ticker) ? 1000 : 1)]));
+  for (const h of holdings) {
+    if (Number(h.price) > 0) lastPx.set(h.ticker, Number(h.price));
+  }
   let cash = 0;
   let oi = 0;
-  const curve = [];
-  const adjusted = [];
+  const points = [];
   let twr = 100;
   let prev = null;
   const flowMap = new Map();
-  const typeRu = (t) => String(t || "").toLowerCase();
   for (const d of dates) {
     let flow = 0;
-    while (oi < ops.length && String(ops[oi].date).slice(0, 10) <= d) {
+    while (oi < ops.length && String(ops[oi].date || "").slice(0, 10) <= d) {
       const o = ops[oi++];
-      const t = typeRu(o.type);
-      if (t.startsWith("покуп")) qty.set(o.ticker, (qty.get(o.ticker) || 0) + Number(o.quantity || 0));
-      else if (t.startsWith("продаж")) qty.set(o.ticker, (qty.get(o.ticker) || 0) - Number(o.quantity || 0));
-      else if (t.startsWith("дроблен")) qty.set(o.ticker, (qty.get(o.ticker) || 0) * (Number(o.quantity) || 1));
-      if (t.startsWith("пополн") && o.external !== false) flow += Math.abs(Number(o.amount || 0));
-      else if (t.startsWith("вывод") && o.external !== false) flow -= Math.abs(Number(o.amount || 0));
-      cash += Number(o.amount || 0);
-      if (!lastPx.has(o.ticker) && Number(o.price) > 0) lastPx.set(o.ticker, Number(o.price));
+      const t = canonicalType(o.type);
+      const q = Number(o.quantity || 0);
+      if (o.ticker) {
+        if (t === "BUY") qty.set(o.ticker, (qty.get(o.ticker) || 0) + q);
+        else if (t === "SELL") qty.set(o.ticker, (qty.get(o.ticker) || 0) - q);
+        else if (t === "SPLIT") qty.set(o.ticker, (qty.get(o.ticker) || 0) * (q || 1));
+      }
+      if (t === "CASH_IN" && o.external !== false) flow += Math.abs(Number(o.amount || o.cashDelta || 0));
+      else if (t === "CASH_OUT" && o.external !== false) flow -= Math.abs(Number(o.amount || o.cashDelta || 0));
+      const delta = o.cashDelta !== undefined && o.cashDelta !== null
+        ? Number(o.cashDelta) || 0
+        : Number(o.amount || 0);
+      cash += delta;
+      if (o.ticker && !lastPx.has(o.ticker) && Number(o.price) > 0) lastPx.set(o.ticker, Number(o.price));
     }
     let sum = cash;
-    for (const h of holdings) {
-      const px = hist.get(h.ticker)?.get(d);
-      if (px != null) lastPx.set(h.ticker, px);
-      const last = lastPx.get(h.ticker) || 0;
-      const bond = isBondTicker(h.ticker);
-      sum += (qty.get(h.ticker) || 0) * (bond ? (last / 100) * (faceOf.get(h.ticker) || 1000) : last);
+    for (const ticker of tickers) {
+      const px = hist.get(ticker)?.get(d);
+      if (px != null) lastPx.set(ticker, px);
+      const last = lastPx.get(ticker) || 0;
+      const bond = isBondTicker(ticker);
+      const price = bond ? (last / 100) * (faceOf.get(ticker) || 1000) : last;
+      sum += (qty.get(ticker) || 0) * price;
     }
-    curve.push([d, Math.round(sum * 100) / 100]);
+    sum = Math.round(sum * 100) / 100;
+    if (prev !== null) {
+      if (prev > 0) {
+        const ret = (sum - flow) / prev - 1;
+        if (Number.isFinite(ret)) twr *= Math.max(0, 1 + ret);
+      } else if (twr <= 1e-9 && flow > 0 && sum > 0) {
+        /* после полной потери капитала новый взнос открывает новый сегмент */
+        twr = 100;
+      }
+    }
+    const adj = Math.round(twr * 1e4) / 1e4;
+    points.push({ date: d, value: sum, adj });
     flowMap.set(d, flow);
-    if (prev != null && prev > 0) {
-      const ret = (sum - flow) / prev - 1;
-      twr *= 1 + (Number.isFinite(ret) && ret > -1 ? ret : 0);
-    }
     prev = sum;
-    adjusted.push(Math.round(twr * 1e4) / 1e4);
-  }
-  /* Правая точка обязана совпадать с суммой позиций: история могла начаться
-     позже счёта, и без сверки график и шапка расходятся. */
-  if (totalNow > 0 && curve.length) {
-    const computed = curve[curve.length - 1][1];
-    if (computed > 0) {
-      /* Масштабируем весь ряд, а не только последнюю точку: иначе на графике
-         появляется ложный обрыв в один день из-за неполных денежных потоков. */
-      const k = totalNow / computed;
-      for (let i = 0; i < curve.length; i++)
-        curve[i] = [curve[i][0], Math.round(curve[i][1] * k * 100) / 100];
-    }
   }
   const windows = { "1Д": 2, "1Н": 6, "1М": 22, "1Г": 253, Все: Infinity };
   const series = {};
+  const seriesAdj = { "1Г": [], Все: [] };
+  const datedSeries = {};
   const periodMeta = {};
   for (const [name, days] of Object.entries(windows)) {
-    const cut = curve.length > days ? curve.slice(-days) : curve.slice();
-    series[name] = cut.map((c) => c[1]);
+    const cut = points.length > days ? points.slice(-days) : points.slice();
+    series[name] = cut.map((c) => c.value);
+    datedSeries[name] = cut.map((c) => ({ date: c.date, value: c.value, adj: c.adj }));
+    if (name === "1Г" || name === "Все") seriesAdj[name] = cut.map((c) => c.adj);
     periodMeta[name] = {
-      from: cut[0][0],
-      to: cut[cut.length - 1][0],
+      from: cut[0]?.date || "",
+      to: cut[cut.length - 1]?.date || "",
       points: cut.length,
-      flow: Math.round(cut.slice(1).reduce((s, c) => s + (flowMap.get(c[0]) || 0), 0) * 100) / 100,
+      flow: Math.round(cut.slice(1).reduce((s, c) => s + (flowMap.get(c.date) || 0), 0) * 100) / 100,
     };
   }
   const monthly = new Map();
-  dates.forEach((d, i) => {
-    const prevIdx = i > 0 ? adjusted[i - 1] : adjusted[i];
-    const dayRet = prevIdx > 0 ? adjusted[i] / prevIdx - 1 : 0;
-    const m = d.slice(0, 7);
-    monthly.set(m, (monthly.get(m) || 1) * (1 + dayRet));
+  points.forEach((p, i) => {
+    if (i === 0) return;
+    const prevAdj = points[i - 1].adj;
+    const dayRet = prevAdj > 0 ? p.adj / prevAdj - 1 : 0;
+    const m = p.date.slice(0, 7);
+    if (!monthly.has(m)) monthly.set(m, 1);
+    monthly.set(m, monthly.get(m) * (1 + dayRet));
   });
+  const withHistory = tickers.size ? [...tickers].filter((t) => hist.has(t)).length : 0;
   return {
     series,
-    seriesAdj: {
-      "1Г": (adjusted.length > 253 ? adjusted.slice(-253) : adjusted).slice(),
-      Все: adjusted.slice(),
-    },
+    seriesAdj,
+    datedSeries,
     monthly: [...monthly.entries()]
       .map(([month, acc]) => ({ month, pct: Math.round((acc - 1) * 1e4) / 100 }))
       .filter((m) => Number.isFinite(m.pct)),
     periodMeta,
     asof: dates[dates.length - 1],
     first: dates[0],
-    cashStart,
+    cashStart: Number(personal.totals?.cash ?? 0),
+    coverage: {
+      instruments: tickers.size,
+      withHistory,
+      historyComplete: !historyPartial,
+      reasons: historyReasons,
+      status: historyPartial
+        ? "partial"
+        : !tickers.size || withHistory === tickers.size
+          ? "complete"
+          : withHistory
+            ? "partial"
+            : "cash-only",
+    },
   };
 }
 
 /** Бета, корреляция и альфа к IMOEX по дневным доходностям. */
 async function benchmarkOf(personal, points = 253) {
-  const adj = personal.seriesAdj?.["1Г"] || [];
-  const series = personal.series?.["1Г"] || [];
-  if (adj.length < 20 && series.length < 20) return null;
-  const dates = (personal.periodMeta?.["1Г"] && []) || [];
-  const from = personal.first || "2020-01-01";
+  const dated = personal.datedSeries?.["1Г"] || personal.datedSeries?.Все || [];
+  if (dated.length < 20) return null;
+  const port = dated.slice(-Math.min(dated.length, points + 1));
+  const from = port[0].date || personal.first || "2020-01-01";
   const idx = await imoexHistory(from < "2015-01-01" ? "2015-01-01" : from);
   if (idx.length < 20) return null;
-  /* Ряд портфеля хранится без дат; сопоставляем по последним N торговым датам
-     индекса — этого достаточно для беты на горизонте периода. */
-  const tail = idx.slice(-Math.min(idx.length, Math.max(adj.length, series.length)));
-  const port = (adj.length >= 20 ? adj : series).slice(-tail.length);
-  const n = Math.min(port.length, tail.length);
+  const idxMap = new Map(idx.map((r) => [r.date, Number(r.close)]));
+  const common = port.filter((p) => idxMap.has(p.date));
+  if (common.length < 12) {
+    return { beta: null, corr: null, alpha: null, points: 0, coverage: common.length, status: "insufficient", reason: "Мало общих торговых дней с IMOEX" };
+  }
   const pr = [];
   const ir = [];
-  for (let i = 1; i < n; i++) {
-    const p = port[port.length - n + i] / port[port.length - n + i - 1] - 1;
-    const m = tail[i].close / tail[i - 1].close - 1;
+  for (let i = 1; i < common.length; i++) {
+    const p0 = common[i - 1].adj || common[i - 1].value;
+    const p1 = common[i].adj || common[i].value;
+    const m0 = idxMap.get(common[i - 1].date);
+    const m1 = idxMap.get(common[i].date);
+    if (!(p0 > 0) || !(m0 > 0)) continue;
+    const p = p1 / p0 - 1;
+    const m = m1 / m0 - 1;
     if (Number.isFinite(p) && Number.isFinite(m)) {
       pr.push(p);
       ir.push(m);
     }
   }
-  if (pr.length < 10) return null;
+  if (pr.length < 10) {
+    return { beta: null, corr: null, alpha: null, points: pr.length, coverage: common.length, status: "insufficient", reason: "Недостаточно общих доходностей" };
+  }
   const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
   const mp = avg(pr);
   const mi = avg(ir);
@@ -837,25 +910,25 @@ async function benchmarkOf(personal, points = 253) {
     vp += (ir[i] - mi) ** 2;
     vi += (pr[i] - mp) ** 2;
   }
-  cov /= pr.length;
-  vp /= pr.length;
-  vi /= pr.length;
-  const beta = vp ? cov / vp : null;
-  const corr = vp && vi ? cov / Math.sqrt(vp * vi) : null;
+  cov /= pr.length; vp /= pr.length; vi /= pr.length;
+  const beta = vp > 1e-18 ? cov / vp : null;
+  const corr = vp > 1e-18 && vi > 1e-18 ? cov / Math.sqrt(vp * vi) : null;
   const annP = Math.pow(1 + mp, 252) - 1;
   const annI = Math.pow(1 + mi, 252) - 1;
   const rf = (personal.rf ?? 10) / 100;
   const alpha = beta == null ? null : annP - (rf + beta * (annI - rf));
-  const base = tail[tail.length - n]?.close || tail[0].close;
   return {
     beta,
     corr,
     alpha: alpha == null ? null : alpha * 100,
     points: pr.length,
-    index: tail.slice(-n).map((x) => ({ date: x.date, value: x.close })),
-    indexBase: base,
-    portfolioBase: port[port.length - n],
-    period: { from: tail[tail.length - n]?.date, to: tail[tail.length - 1]?.date },
+    coverage: common.length,
+    status: beta == null ? "no-variance" : "ok",
+    reason: beta == null ? "Доходность индекса постоянна — бета не определена" : undefined,
+    index: common.map((p) => ({ date: p.date, value: idxMap.get(p.date) })),
+    indexBase: idxMap.get(common[0].date),
+    portfolioBase: common[0].adj || common[0].value,
+    period: { from: common[0].date, to: common[common.length - 1].date },
   };
 }
 
@@ -926,7 +999,7 @@ async function rosstatInflation() {
     if (y >= 1991 && y <= 2100) yearCols.push({ year: y, col: i });
   });
   const byYear = new Map();
-  for (const { year, col } of yearCols) byYear.set(year, new Array(12).fill(0));
+  for (const { year } of yearCols) byYear.set(year, new Array(12).fill(0));
   let monthsSeen = 0;
   for (const row of rows) {
     const label = String(row?.[0] || "").toLowerCase();
@@ -987,76 +1060,8 @@ async function inflation() {
 }
 
 /* --------------------------------------------------------- налоги --- */
-const TAX_RATE = 0.13;
-const TAX_HIGH = 0.15;
-const TAX_THRESHOLD = 2_400_000;
-
-function taxReport(personal, year = new Date().getFullYear()) {
-  const ops = [...(personal.ops || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  const lots = new Map();
-  const realized = new Map();
-  for (const o of ops) {
-    const t = String(o.type || "").toLowerCase();
-    const q = Number(o.quantity || 0);
-    if (!o.ticker || !q) continue;
-    if (t.startsWith("покуп")) {
-      const arr = lots.get(o.ticker) || [];
-      const unit = Number(o.amount ? Math.abs(o.amount) / q : o.price || 0);
-      arr.push([q, Math.max(unit, 0)]);
-      lots.set(o.ticker, arr);
-    } else if (t.startsWith("продаж")) {
-      let left = q;
-      let cost = 0;
-      const arr = lots.get(o.ticker) || [];
-      while (left > 1e-9 && arr.length) {
-        const [lq, lu] = arr[0];
-        const take = Math.min(lq, left);
-        cost += take * lu;
-        left -= take;
-        if (lq - take <= 1e-9) arr.shift();
-        else arr[0] = [lq - take, lu];
-      }
-      const proceeds = Number(o.amount ? Math.abs(o.amount) : q * (o.price || 0));
-      if (String(o.date).slice(0, 4) === String(year))
-        realized.set(o.ticker, (realized.get(o.ticker) || 0) + (proceeds - cost));
-    }
-  }
-  const income = (personal.income || []).filter((i) => String(i.date).slice(0, 4) === String(year));
-  const dividends = income.filter((i) => i.type === "Дивиденды").reduce((s, i) => s + (i.amountRub ?? i.amount), 0);
-  const coupons = income.filter((i) => i.type === "Купон").reduce((s, i) => s + (i.amountRub ?? i.amount), 0);
-  const withheld = income.reduce((s, i) => s + (i.taxRub ?? i.tax ?? 0), 0);
-  const gain = [...realized.values()].filter((v) => v > 0).reduce((s, v) => s + v, 0);
-  const loss = -[...realized.values()].filter((v) => v < 0).reduce((s, v) => s + v, 0);
-  const base = Math.max(gain - loss, 0);
-  const rate = base + dividends + coupons > TAX_THRESHOLD ? TAX_HIGH : TAX_RATE;
-  const positions = (personal.holdings || [])
-    .filter((h) => h.kind !== "Кэш" && h.quantity > 0)
-    .map((h) => {
-      const gainPos = Math.max(0, h.value - h.cost);
-      return {
-        ticker: h.ticker,
-        name: h.name,
-        quantity: h.quantity,
-        value: Math.round(h.value * 100) / 100,
-        cost: Math.round(h.cost * 100) / 100,
-        gain: Math.round((h.value - h.cost) * 100) / 100,
-        tax: Math.round(gainPos * rate * 100) / 100,
-      };
-    });
-  return {
-    year,
-    dividends: Math.round(dividends * 100) / 100,
-    coupons: Math.round(coupons * 100) / 100,
-    withheld: Math.round(withheld * 100) / 100,
-    gain: Math.round(gain * 100) / 100,
-    loss: Math.round(loss * 100) / 100,
-    base: Math.round(base * 100) / 100,
-    tax: Math.round(base * rate * 100) / 100,
-    rate: rate * 100,
-    realized: [...realized.entries()].map(([ticker, v]) => ({ ticker, pnl: Math.round(v * 100) / 100 })),
-    positions,
-  };
-}
+/* Налоговая оценка вынесена в server/ledger.mjs. */
+const taxReport = ledgerTaxReport;
 
 /* --------------------------- дивиденды по бумагам (история и будущее) --- */
 const divHistCache = new Map();
@@ -1071,13 +1076,18 @@ async function dividendsFor(holding, token) {
       if (figi) {
         const r = await invest("InstrumentsService/GetDividends", { figi }, token);
         rows = (r.dividends || []).map((x) => {
-          const net = value(x.dividendNet ?? x.dividend);
-          const gross = net / 0.87;
+          const hasNet = x.dividendNet != null;
+          const one = value(hasNet ? x.dividendNet : x.dividend);
           return {
             ticker,
-            amount: Math.round(gross * 10000) / 10000,
-            amountNet: Math.round(net * 10000) / 10000,
+            /* не восстанавливаем неизвестный gross делением на 0.87 */
+            amount: Math.round(one * 10000) / 10000,
+            gross: hasNet ? null : Math.round(one * 10000) / 10000,
+            net: hasNet ? Math.round(one * 10000) / 10000 : null,
+            basis: hasNet ? "net" : "gross",
+            amountNet: hasNet ? Math.round(one * 10000) / 10000 : null,
             declared: String(x.declaredDate || "").slice(0, 10),
+            lastBuyDate: String(x.lastBuyDate || "").slice(0, 10),
             record: String(x.lastBuyDate || "").slice(0, 10),
             payment: String(x.paymentDate || "").slice(0, 10),
             regularity: x.regularity || "",
@@ -1092,9 +1102,17 @@ async function dividendsFor(holding, token) {
   if (!rows.length) {
     rows = (await smartlabTickerDividends(ticker)).map((x) => ({
       ...x,
-      /* На странице тикера суммы до налога; календарь smart-lab, наоборот,
-         отдаёт уже после налога — там делим на 0.87. */
-      amountNet: Math.round(x.amount * 0.87 * 10000) / 10000,
+      ticker,
+      /* smart-lab отдаёт сумму после налога: сохраняем её как net, не дорисовывая gross */
+      amount: Math.round(x.amount * 10000) / 10000,
+      gross: null,
+      net: Math.round(x.amount * 10000) / 10000,
+      basis: "net",
+      amountNet: Math.round(x.amount * 10000) / 10000,
+      lastBuyDate: String(x.record || x.payment || "").slice(0, 10),
+      record: String(x.record || x.payment || "").slice(0, 10),
+      payment: String(x.payment || "").slice(0, 10),
+      source: "smart-lab",
     }));
   }
   rows.sort((a, b) => String(b.payment || b.record).localeCompare(String(a.payment || a.record)));
@@ -1227,25 +1245,33 @@ async function instrumentTicker(figi, token) {
   }
 }
 
-async function tinvestOperations(token, days) {
+async function tinvestOperations(token, days, coverage = { complete: true, reason: "" }) {
   const list = await accounts(token);
   const from = new Date(Date.now() - days * 86400e3).toISOString();
   const out = [];
   for (const acc of list) {
     if (acc.status && !/OPEN/i.test(String(acc.status))) continue;
     let cursor = "";
+    const seenCursors = new Set();
     for (let page = 0; page < 40; page++) {
-      const r = await invest(
-        "OperationsService/GetOperationsByCursor",
-        {
-          accountId: acc.id,
-          from,
-          limit: 200,
-          ...(cursor ? { cursor } : {}),
-          withoutTrades: false,
-        },
-        token,
-      );
+      let r;
+      try {
+        r = await invest(
+          "OperationsService/GetOperationsByCursor",
+          {
+            accountId: acc.id,
+            from,
+            limit: 200,
+            ...(cursor ? { cursor } : {}),
+            withoutTrades: false,
+          },
+          token,
+        );
+      } catch (e) {
+        coverage.complete = false;
+        coverage.reason = "Ошибка загрузки операций: " + (e?.message || String(e));
+        break;
+      }
       for (const it of r.items || []) {
         if (it.state && !/EXECUTED/i.test(String(it.state))) continue;
         const map = TINVEST_OPS[it.type];
@@ -1258,6 +1284,7 @@ async function tinvestOperations(token, days) {
         const ticker = it.ticker || (await instrumentTicker(it.figi, token));
         out.push({
           date: String(it.date || "").slice(0, 10),
+          time: String(it.date || "").slice(11, 19),
           type,
           ru,
           ticker,
@@ -1269,10 +1296,23 @@ async function tinvestOperations(token, days) {
           external: type === "CASH_IN" || type === "CASH_OUT",
           note: it.name || ru,
           opId: it.id,
+          externalId: it.id,
+          executionId: it.parentOperationId || it.id,
+          accountId: acc.id,
         });
       }
-      if (!r.hasNext || !r.nextCursor || r.nextCursor === cursor) break;
+      if (!r.hasNext) break;
+      if (!r.nextCursor || r.nextCursor === cursor || seenCursors.has(r.nextCursor)) {
+        coverage.complete = false;
+        coverage.reason = "Повтор или отсутствие курсора пагинации";
+        break;
+      }
+      seenCursors.add(r.nextCursor);
       cursor = r.nextCursor;
+      if (page === 39) {
+        coverage.complete = false;
+        coverage.reason = "Достигнут лимит 40 страниц";
+      }
     }
   }
   return out;
@@ -1280,19 +1320,33 @@ async function tinvestOperations(token, days) {
 
 /** Пересобрать кривую стоимости и сохранить портфель. */
 async function rebuildAndSave(personal) {
-  const built = await buildSeries(personal);
-  if (!built) return personal;
+  /* Сначала фиксируем сам журнал: аналитика и котировки не должны решать,
+     сохранилась ли операция. */
+  let saved = saveStore(personal);
+  let built = null;
+  let analyticsError = "";
+  try {
+    built = await buildSeries(saved);
+  } catch (e) {
+    analyticsError = e?.message || String(e);
+  }
+  if (!built) {
+    return { ...saved, analyticsStatus: "incomplete", analyticsError };
+  }
   const next = {
-    ...personal,
+    ...saved,
     series: built.series,
     seriesAdj: built.seriesAdj,
+    datedSeries: built.datedSeries,
     monthly: built.monthly,
     periodMeta: built.periodMeta,
     asof: built.asof,
     first: built.first,
+    analyticsStatus: built.coverage?.status === "partial" ? "partial" : "ready",
+    analyticsCoverage: built.coverage,
+    analyticsError: "",
   };
-  saveStore(next);
-  return next;
+  return saveStore(next);
 }
 
 /** Привести состав к смыслу: облигации по тикеру, закрытые позиции — убрать. */
@@ -1314,34 +1368,61 @@ function normalizeHoldings(personal) {
 async function tinvestPortfolio(token) {
   const list = await accounts(token);
   const positions = new Map();
-  let cash = 0;
+  const balances = {};
+  let complete = true;
   for (const acc of list) {
     if (acc.status && !/OPEN/i.test(String(acc.status))) continue;
-    const p = await invest("OperationsService/GetPortfolio", { accountId: acc.id }, token);
-    for (const pos of p.positions || []) {
+    let p;
+    try {
+      p = await invest("OperationsService/GetPortfolio", { accountId: acc.id }, token);
+    } catch {
+      complete = false;
+      continue;
+    }
+    if (!Array.isArray(p.positions)) {
+      complete = false;
+      continue;
+    }
+    for (const pos of p.positions) {
       const qty = value(pos.quantity);
+      if (!qty) continue;
       const type = String(pos.instrumentType || "").toLowerCase();
       if (type === "currency") {
-        const cur = pos.currentPrice?.currency || "rub";
-        if (/rub/i.test(cur)) cash += qty;
+        const tickerCur = String(pos.ticker || "").trim().toUpperCase();
+        const cur = /^(USD|EUR|CNY|RUB|HKD|CHF|GBP)$/.test(tickerCur)
+          ? tickerCur
+          : String(pos.currentPrice?.currency || "rub").toUpperCase();
+        const code = /RUB|SUR/.test(cur) ? "RUB" : cur;
+        balances[code] = (balances[code] || 0) + qty;
         continue;
       }
       let ticker = pos.ticker || "";
       if (!ticker && pos.figi) ticker = await instrumentTicker(pos.figi, token);
-      if (!ticker || !qty) continue;
+      if (!ticker) {
+        complete = false;
+        continue;
+      }
       const kind = type === "bond" ? "Облигации" : type === "etf" ? "Фонды" : "Акции";
       const prev = positions.get(ticker);
       positions.set(ticker, {
         ticker,
         kind,
-        name: pos.instrumentType === "bond" ? pos.ticker : pos.ticker,
+        name: pos.ticker || ticker,
         quantity: (prev?.quantity || 0) + qty,
         price: value(pos.currentPrice) || prev?.price || 0,
         figi: pos.figi,
+        accountId: acc.id,
       });
     }
   }
-  return { positions, cash };
+  const fx = await cbrRates();
+  let cash = 0;
+  for (const [cur, qty] of Object.entries(balances)) {
+    if (cur === "RUB") cash += qty;
+    else if (fx[cur] > 0) cash += qty * fx[cur];
+    else complete = false;
+  }
+  return { positions, cash, balances, complete };
 }
 
 /** Обновить дивидендные ряды по бумагам портфеля (для режима чужого отчёта). */
@@ -1362,62 +1443,99 @@ async function refreshDividendsForPortfolio(personal, token) {
 async function syncTinvest(personal, days) {
   const { token } = tokenInfo();
   if (!token) throw Error("Токен Т-Инвест не задан.");
-  /* Портфель собран из отчёта другого источника (Snowball, Сбер): счета
-     разные, и подмешивать брокерский снимок нельзя — иначе позиции и кэш
-     перезапишутся. В этом режиме синхронизация только обновляет дивиденды. */
-  const foreign = (personal.holdings || []).some(
-    (h) => h.kind !== "Кэш" && h.source && h.source !== "Т-Инвест",
-  );
+  /* Портфель из отчёта другого брокера не подменяем снимком Т-Инвестиций. */
+  const nonCash = (personal.holdings || []).filter((h) => h.kind !== "Кэш");
+  const brokerMismatch =
+    !!personal.broker && !/Т-Инвест|T-Invest|Tinkoff/i.test(String(personal.broker));
+  const unknownBroker =
+    !personal.broker &&
+    nonCash.some((h) => !h.source || h.source !== "Т-Инвест");
+  const foreign =
+    brokerMismatch ||
+    nonCash.some((h) => h.source && h.source !== "Т-Инвест") ||
+    unknownBroker;
   if (foreign) {
     const div = await refreshDividendsForPortfolio(personal, token);
-    return { added: 0, skipped: 0, dividends: div, mode: "foreign", personal };
+    return {
+      added: 0,
+      skipped: 0,
+      dividends: div,
+      mode: "foreign",
+      reason: brokerMismatch || unknownBroker ? "unconfirmed_broker" : "other_broker",
+      message:
+        brokerMismatch || unknownBroker
+          ? "Синхронизация не меняет состав: портфель не привязан к Т-Инвест. Подтвердите брокера или импортируйте отчёт в отдельный портфель."
+          : "Портфель собран из отчёта другого брокера — обновлены только дивиденды.",
+      personal,
+    };
   }
-  const fetched = await tinvestOperations(token, days);
-  if (!fetched.length) return { added: 0, skipped: 0, personal };
-  const existing = new Set((personal.ops || []).map(importKey));
-  const fresh = fetched.filter((o) => !existing.has(importKey(o)));
+  const opCoverage = { complete: true, reason: "" };
+  const fetched = await tinvestOperations(token, days, opCoverage);
+  const { fresh, duplicates } = dedupeIncoming(personal.ops || [], fetched);
   let merged = fresh.length
-    ? mergeImport(personal, fresh, { name: "Т-Инвестиции API", broker: "Т-Инвестиции" })
+    ? mergeImport(personal, fresh, { name: "Т-Инвестиции API", broker: "Т-Инвест" })
     : personal;
-  const income = [...(personal.income || [])];
-  const incomeKeys = new Set(income.map((i) => `${i.date}|${i.type}|${i.ticker}|${Math.round(i.amount)}`));
+  const income = [...(merged.income || [])];
+  const incomeKeys = new Set(
+    income.map((i) =>
+      [
+        i.externalId || "",
+        i.accountId || "",
+        i.date,
+        i.type,
+        i.ticker,
+        Number(i.amount || 0).toFixed(4),
+      ].join("|"),
+    ),
+  );
   for (const o of fetched) {
     if (o.type !== "DIVIDEND" || !o.ticker) continue;
-    const type = o.ru === "Купон" ? "Купон" : "Дивиденды";
-    const key = `${o.date}|${type}|${o.ticker}|${Math.round(Math.abs(o.amount))}`;
+    const type = o.ru === "Купон" || /купон/i.test(String(o.note || "")) ? "Купон" : "Дивиденды";
+    const key = [o.externalId || "", o.accountId || "", o.date, type, o.ticker, Math.abs(Number(o.amount || 0)).toFixed(4)].join("|");
     if (incomeKeys.has(key)) continue;
     incomeKeys.add(key);
     income.push({
-      id: "tv-" + key,
+      id: "tv-" + (o.externalId || key),
       date: o.date,
       ticker: o.ticker,
       type,
-      amount: Math.abs(o.amount),
+      amount: Math.abs(Number(o.amount) || 0),
       tax: 0,
-      currency: o.currency,
+      currency: o.currency || "RUB",
       note: "Т-Инвест API (после налога)",
+      source: "Т-Инвест",
+      accountId: o.accountId || undefined,
+      externalId: o.externalId || undefined,
     });
   }
-  /* Пересчитываем позиции по живым котировкам: mergeImport считает стоимость
-     от цены покупки, а не от рынка. */
-  merged = normalizeHoldings(merged);
-  /* Состав и деньги берём из брокерского портфеля: так количество совпадает
-     с брокером даже после сплитов и погашений, а кэш — реальный остаток. */
+  merged = normalizeHoldings({ ...merged, income });
+  /* Состав и деньги берём из полного снимка брокера. Частичный ответ
+     обновляет только пришедшие позиции и не закрывает отсутствующие. */
+  let snapshotComplete = false;
+  let snapshotError = "";
   try {
     const broker = await tinvestPortfolio(token);
+    snapshotComplete = !!broker.complete;
     const existing = merged.holdings || [];
     const byTicker = new Map(existing.map((h) => [h.ticker, h]));
-    const out = existing.map((h) => {
+    const out = [];
+    for (const h of existing) {
+      if (h.kind === "Кэш") continue;
       const pos = broker.positions.get(h.ticker);
-      if (!pos || h.kind === "Кэш") return h;
-      return {
-        ...h,
-        kind: pos.kind,
-        quantity: pos.quantity,
-        figi: pos.figi || h.figi,
-        source: "Т-Инвест",
-      };
-    });
+      if (pos) {
+        out.push({
+          ...h,
+          kind: pos.kind,
+          quantity: pos.quantity,
+          figi: pos.figi || h.figi,
+          source: "Т-Инвест",
+          accountId: pos.accountId || h.accountId,
+        });
+      } else if (!snapshotComplete) {
+        out.push(h);
+      }
+      /* при полном снимке отсутствующая позиция закрыта — в текущий состав не попадает */
+    }
     for (const [ticker, pos] of broker.positions) {
       if (byTicker.has(ticker)) continue;
       out.push({
@@ -1426,19 +1544,19 @@ async function syncTinvest(personal, days) {
         kind: pos.kind,
         sector: pos.kind === "Облигации" ? "Облигации" : "Прочее",
         quantity: pos.quantity,
-        value: 0,
+        value: Math.round(pos.quantity * (Number(pos.price) || 0) * 100) / 100,
+        price: Number(pos.price) || 0,
         cost: 0,
+        costKnown: false,
         trend: [],
         figi: pos.figi,
         source: "Т-Инвест",
+        accountId: pos.accountId,
       });
     }
-    /* Кэш берём у брокера только если в портфеле нет бумаг из отчётов других
-       брокеров: иначе остаток Т-Инвеста не отражает общий кэш. */
-    const foreign = out.some((h) => h.kind !== "Кэш" && h.source && h.source !== "Т-Инвест");
-    const cashHolding = out.find((h) => h.ticker === "CASH");
-    if (!foreign) {
-      const next = {
+    if (snapshotComplete) {
+      const cashHolding = existing.find((h) => h.kind === "Кэш");
+      const cash = {
         ticker: "CASH",
         name: cashHolding?.name || "Денежные средства",
         kind: "Кэш",
@@ -1449,75 +1567,71 @@ async function syncTinvest(personal, days) {
         trend: [],
         source: "Т-Инвест",
       };
-      merged = { ...merged, holdings: [...out.filter((h) => h.kind !== "Кэш"), next] };
+      merged = { ...merged, holdings: [...out, cash], cashBalances: broker.balances };
     } else {
-      merged = { ...merged, holdings: out };
+      merged = { ...merged, holdings: out, cashBalances: broker.balances };
     }
-  } catch {
-    /* портфель недоступен — остаётся состав из операций */
+  } catch (e) {
+    snapshotError = e?.message || String(e);
+    snapshotComplete = false;
   }
   let priced = merged;
+  let priceUpdated = false;
+  let quoteError = "";
   try {
     const prices = await moexQuotes(merged.holdings || []);
-    const map = new Map(prices.map((p) => [p.ticker, p]));
+    if (prices.length) {
+      const map = new Map(prices.map((p) => [p.ticker, p]));
+      priced = {
+        ...merged,
+        holdings: (merged.holdings || []).map((h) => {
+          const p = map.get(h.ticker);
+          if (!p || h.kind === "Кэш") return h;
+          return { ...h, price: p.priceRub, nkd: p.nkd || 0, value: Math.round(h.quantity * p.priceRub * 100) / 100 };
+        }),
+        priceDate: new Date().toISOString(),
+        priceSource: "MOEX ISS",
+      };
+      priceUpdated = true;
+    }
+  } catch (e) {
+    quoteError = e?.message || String(e);
+  }
+  if (!priceUpdated) {
     priced = {
       ...merged,
-      holdings: (merged.holdings || []).map((h) => {
-        const p = map.get(h.ticker);
-        if (!p || h.kind === "Кэш") return h;
-        return { ...h, price: p.priceRub, nkd: p.nkd || 0, value: Math.round(h.quantity * p.priceRub * 100) / 100 };
-      }),
+      priceSource: snapshotComplete ? "Т-Инвест (снимок)" : merged.priceSource || "",
     };
-  } catch {
-    priced = merged;
   }
-  priced = { ...priced, mode: "imported", priceDate: new Date().toISOString(), priceSource: "MOEX ISS" };
-  const next = await rebuildAndSave({ ...priced, income, tinvestSync: new Date().toISOString() });
+  priced = {
+    ...priced,
+    mode: "imported",
+    broker: "Т-Инвест",
+    tinvestSync: new Date().toISOString(),
+    snapshotComplete,
+    operationsComplete: opCoverage.complete,
+    operationsReason: opCoverage.reason || undefined,
+    snapshotError: snapshotError || undefined,
+    quoteError: quoteError || undefined,
+  };
+  const next = await rebuildAndSave(priced);
   const types = {};
   for (const o of fetched) types[o.ru || o.type] = (types[o.ru || o.type] || 0) + 1;
-  return { added: fresh.length, skipped: fetched.length - fresh.length, types, personal: next };
+  return {
+    added: fresh.length,
+    skipped: duplicates,
+    types,
+    snapshotComplete,
+    operationsComplete: opCoverage.complete,
+    operationsReason: opCoverage.reason || undefined,
+    priceUpdated,
+    personal: next,
+  };
 }
 
 /** Ребалансировка: целевые доли и что докупить на сумму пополнения. */
-function rebalanceOf(personal, deposit = 0) {
-  const holdings = personal.holdings || [];
-  const total = holdings.reduce((s, h) => s + (Number(h.value) || 0), 0) + Number(deposit || 0);
-  const targets = personal.targets || [];
-  const byTicker = new Map(holdings.map((h) => [h.ticker, h]));
-  const rows = [];
-  for (const t of targets) {
-    const h = byTicker.get(t.ticker);
-    const now = h ? Number(h.value) || 0 : 0;
-    const price = h && h.quantity ? now / h.quantity : 0;
-    const lot = h?.lot || 1;
-    const targetValue = (total * Number(t.weight || 0)) / 100;
-    const delta = targetValue - now;
-    const lots = price > 0 ? Math.round(delta / (price * lot)) : 0;
-    rows.push({
-      ticker: t.ticker,
-      name: h?.name || t.ticker,
-      weight: total ? Math.round((now / total) * 10000) / 100 : 0,
-      target: Number(t.weight || 0),
-      value: Math.round(now * 100) / 100,
-      targetValue: Math.round(targetValue * 100) / 100,
-      delta: Math.round(delta * 100) / 100,
-      lots,
-      lotPrice: Math.round(price * lot * 100) / 100,
-      action: price <= 0 ? "нужна цена" : lots > 0 ? "купить" : lots < 0 ? "сократить" : "держать",
-    });
-  }
-  rows.sort((a, b) => b.target - a.target);
-  return {
-    total: Math.round(total * 100) / 100,
-    deposit: Number(deposit || 0),
-    rows,
-    plan: rows.filter((r) => r.lots).map((r) => ({
-      ticker: r.ticker,
-      action: r.action,
-      lots: Math.abs(r.lots),
-      sum: Math.round(Math.abs(r.lots) * r.lotPrice * 100) / 100,
-    })),
-  };
+function rebalanceOf(personal, deposit = 0, options = {}) {
+  return ledgerRebalanceOf(personal, deposit, options);
 }
 
 /** Простая книга Excel со всеми разделами. */
@@ -1719,7 +1833,14 @@ async function portfolioContext(personal, { news = true } = {}) {
     .reduce((s, h) => s + h.value, 0);
   const value = holdings.reduce((s, h) => s + h.value, 0) + cash;
   const cost = holdings.reduce((s, h) => s + h.cost, 0);
-  const invested = personal.totals?.netInvested ?? cost;
+  const ctxOps = personal.ops || [];
+  const externalOps = ctxOps.filter((o) => {
+    const t = canonicalType(o.type);
+    return (t === "CASH_IN" || t === "CASH_OUT") && o.external !== false;
+  });
+  const invested = externalOps.length
+    ? externalOps.reduce((s, o) => s + (canonicalType(o.type) === "CASH_IN" ? Math.abs(Number(o.amount) || 0) : -Math.abs(Number(o.amount) || 0)), 0)
+    : (personal.totals?.netInvested ?? ((Number(personal.totals?.invested || 0) - Number(personal.totals?.withdrawn || 0)) || cost));
   const goal = personal.goal;
   const lines = [];
   lines.push("ПОРТФЕЛЬ (все суммы в рублях)");
@@ -1775,6 +1896,15 @@ async function portfolioContext(personal, { news = true } = {}) {
         ", количество " +
         h.quantity,
     );
+  }
+  const quality = [];
+  if (personal.analysisStatus === "partial" || personal.analyticsStatus === "partial") quality.push("частичное покрытие истории/котировок");
+  if (personal.analyticsStatus === "incomplete") quality.push("аналитика ещё не пересчитана");
+  if (personal.snapshotComplete === false) quality.push("снимок брокера неполный");
+  if (ctxOps.length && personal.portfolioRevision === undefined) quality.push("журнал операций не подтверждён ревизией");
+  if (quality.length) {
+    lines.push("");
+    lines.push("КАЧЕСТВО ДАННЫХ: " + quality.join("; ") + ". Не делай уверенных числовых выводов по неполным данным.");
   }
   const future = (personal.future || []).slice(0, 8);
   if (future.length) {
@@ -1893,247 +2023,52 @@ const uiHtml = () => {
 };
 
 /* Слияние импорта — на уровне модуля: его используют и API, и планировщик. */
-const IMPORT_TYPES = {
-  CASH_IN: "Пополнение",
-  CASH_OUT: "Вывод",
-  BUY: "Покупка",
-  SELL: "Продажа",
-  DIVIDEND: "Дивиденды",
-  AMORTISATION: "Амортизация",
-  SPLIT: "Дробление",
-  FEE: "Комиссия",
-  TAX: "Налог",
-  REPAYMENT_FULL: "Погашение",
-};
+/* Импорт и журнал вынесены в server/ledger.mjs. */
+const canonicalType = ledgerCanonicalType;
+const mergeImport = ledgerMergeImport;
 
-const canonicalType = (type) =>
-  ({
-    Пополнение: "CASH_IN",
-    Вывод: "CASH_OUT",
-    Покупка: "BUY",
-    Продажа: "SELL",
-    Дивиденды: "DIVIDEND",
-    Купон: "DIVIDEND",
-    Амортизация: "AMORTISATION",
-    Дробление: "SPLIT",
-    Комиссия: "FEE",
-    Налог: "TAX",
-    Погашение: "REPAYMENT_FULL",
-  })[type] || type;
-
-const importKey = (o) => {
-  const type = canonicalType(o.type);
-  const cash = type === "CASH_IN" || type === "CASH_OUT";
-  /* У сделок сумма в ключ не берём: она зависит от комиссии и способа
-     расчёта, а сама операция определяется датой, бумагой, количеством и ценой.
-     У внешних движений (пополнение, вывод) не берём примечание: один и тот же
-     взнос приходит из отчётов разных брокеров с разными подписями. */
-  const trade = type === "BUY" || type === "SELL";
-  const byNote = cash && o.external === false;
-  return [
-    String(o.date || "").slice(0, 10),
-    type,
-    cash ? "" : String(o.ticker || "").toUpperCase(),
-    cash ? "" : Number(o.quantity || 0).toFixed(4),
-    cash ? "" : Number(o.price || 0).toFixed(4),
-    trade ? "" : Number(o.amount || 0).toFixed(2),
-    byNote ? String(o.note || "").slice(0, 40) : "",
-  ].join("|");
-};
-
-const round2 = (v) => Math.round(v * 100) / 100;
-
-/** Слияние новых операций: позиции, кэш, итоги. Возвращает новый портфель. */
-function mergeImport(personal, fresh, meta) {
-  const holdings = (personal.holdings || []).map((h) => ({ ...h }));
-  const byTicker = new Map(holdings.map((h) => [h.ticker, h]));
-  const ops = [...(personal.ops || [])];
-  let cashDelta = 0;
-
-  for (const o of fresh) {
-    const type = canonicalType(o.type);
-    const quantity = Number(o.quantity || 0);
-    const price = Number(o.price || 0);
-    const fee = Number(o.fee || 0);
-    const amount = Number(o.amount || 0);
-
-    /* Дробление и консолидация: количество умножается на коэффициент,
-       себестоимость и стоимость позиции не меняются. */
-    if (type === "SPLIT") {
-      const h = byTicker.get(o.ticker);
-      const ratio = Number(o.quantity) || 0;
-      if (h && ratio > 0 && h.quantity) {
-        h.quantity = Math.round(h.quantity * ratio * 1e6) / 1e6;
-      }
-      ops.push({
-        id: "imp-" + ops.length,
-        date: o.date,
-        type: IMPORT_TYPES[type],
-        ticker: o.ticker,
-        quantity: ratio,
-        price: 0,
-        amount: 0,
-        fee: 0,
-        currency: o.currency || "RUB",
-        external: false,
-        note: String(o.note || ""),
-      });
-      continue;
-    }
-
-    /* Полное погашение облигации: бумаги больше нет, деньги пришли. */
-    if (type === "REPAYMENT_FULL") {
-      const h = byTicker.get(o.ticker);
-      if (h) {
-        h.quantity = 0;
-        h.cost = 0;
-        h.value = 0;
-      }
-      ops.push({
-        id: "imp-" + ops.length,
-        date: o.date,
-        type: "Погашение",
-        ticker: o.ticker,
-        quantity: 0,
-        price: 0,
-        amount,
-        fee: 0,
-        currency: o.currency || "RUB",
-        external: false,
-        note: String(o.note || ""),
-      });
-      cashDelta += amount;
-      continue;
-    }
-
-    if (type === "BUY" || type === "SELL") {
-      let h = byTicker.get(o.ticker);
-      if (!h) {
-        const bond = isBondTicker(String(o.ticker || ""));
-        h = {
-          ticker: o.ticker,
-          name: String(o.note || o.ticker).slice(0, 60),
-          kind: bond ? "Облигации" : "Акции",
-          sector: bond ? "Облигации" : "Прочее",
-          quantity: 0,
-          value: 0,
-          cost: 0,
-          trend: [],
-        };
-        holdings.push(h);
-        byTicker.set(o.ticker, h);
-      }
-      const unit = h.quantity ? h.value / h.quantity : price;
-      if (type === "BUY") {
-        h.quantity += quantity;
-        h.cost += quantity * price + fee;
-      } else {
-        const share = h.quantity > 0 ? Math.min(1, quantity / h.quantity) : 0;
-        h.cost -= h.cost * share;
-        h.quantity -= quantity;
-      }
-      h.value = h.quantity * unit;
-      ops.push({
-        id: "imp-" + ops.length,
-        date: o.date,
-        type: IMPORT_TYPES[type],
-        ticker: o.ticker,
-        quantity,
-        price,
-        amount: type === "BUY" ? -(quantity * price + fee) : quantity * price - fee,
-        fee,
-        currency: o.currency || "RUB",
-        external: false,
-        note: String(o.note || ""),
-      });
-      continue;
-    }
-
-    cashDelta += amount;
-    const isIncomeType = type === "DIVIDEND" || type === "AMORTISATION";
-    ops.push({
-      id: "imp-" + ops.length,
-      date: o.date,
-      type:
-        type === "DIVIDEND"
-          ? /купон/i.test(String(o.note || ""))
-            ? "Купон"
-            : "Дивиденды"
-          : IMPORT_TYPES[type] || type,
-      ticker: o.ticker || "",
-      quantity: 0,
-      price: 0,
-      amount: isIncomeType ? amount : amount,
-      fee: 0,
-      currency: o.currency || "RUB",
-      external: o.external !== false,
-      note: String(o.note || ""),
-    });
-  }
-
-  if (cashDelta) {
-    let cash = byTicker.get("CASH");
-    if (!cash) {
-      cash = {
-        ticker: "CASH",
-        name: "Денежные средства",
-        kind: "Кэш",
-        sector: "Кэш",
-        quantity: 1,
-        value: 0,
-        cost: 0,
-        trend: [],
-      };
-      holdings.push(cash);
-      byTicker.set("CASH", cash);
-    }
-    cash.value = round2(cash.value + cashDelta);
-    cash.cost = cash.value;
-  }
-
-  /* Позиция закрыта (продана/погашена) — убираем её из состава: остаточная
-     себестоимость иначе висит в структуре как фантомный актив. */
-  for (let i = holdings.length - 1; i >= 0; i--) {
-    const h = holdings[i];
-    if (h.kind !== "Кэш" && Math.abs(Number(h.quantity) || 0) < 1e-6) {
-      holdings.splice(i, 1);
-      byTicker.delete(h.ticker);
-    } else if (h.kind !== "Кэш" && h.quantity > 0 && Number(h.cost) < 0) {
-      h.cost = 0;
-    }
-  }
-
-  const externalIn = ops
-    .filter((o) => o.type === "Пополнение" && o.external !== false)
-    .reduce((s, o) => s + (Number(o.amount) || 0), 0);
-  const externalOut = ops
-    .filter((o) => o.type === "Вывод" && o.external !== false)
-    .reduce((s, o) => s + Math.abs(Number(o.amount) || 0), 0);
-  const value = round2(holdings.reduce((s, h) => s + (Number(h.value) || 0), 0));
-
-  const totals = {
-    ...(personal.totals || {}),
-    value,
-    invested: round2(externalIn),
-    withdrawn: round2(externalOut),
-    netInvested: round2(externalIn - externalOut),
+const payoutType = (t) => (/купон/i.test(String(t || "")) ? "Купон" : "Дивиденды");
+const payoutKey = (p) =>
+  [String(p.ticker || "").toUpperCase(), payoutType(p.type), String(p.paymentDate || p.date || "").slice(0, 10)].join("|");
+function normalizePayment(p) {
+  const rawAmount = Math.abs(Number(p.amount) || 0);
+  const basis = p.basis || (p.net != null && p.gross == null ? "net" : "gross");
+  const gross = p.gross != null ? Math.abs(Number(p.gross)) : basis === "gross" ? rawAmount : null;
+  const net = p.net != null ? Math.abs(Number(p.net)) : basis === "net" ? rawAmount : null;
+  const date = String(p.paymentDate || p.date || "").slice(0, 10);
+  return {
+    ...p,
+    type: payoutType(p.type),
+    date,
+    paymentDate: p.paymentDate ? String(p.paymentDate).slice(0, 10) : date || null,
+    recordDate: p.recordDate || p.record || null,
+    lastBuyDate: p.lastBuyDate || p.record || null,
+    basis,
+    gross,
+    net,
+    amount: gross ?? net ?? rawAmount,
+    source: p.source || "",
   };
-
-  const reports = [
-    {
-      id: "rep-" + Date.now(),
-      name: meta?.name || "Отчёт брокера",
-      broker: meta?.broker || "",
-      date: new Date().toISOString(),
-      count: fresh.length,
-      added: fresh.length,
-    },
-    ...(personal.reports || []),
-  ].slice(0, 40);
-
-  return { ...personal, holdings, ops, totals, reports, priceSource: meta?.broker || personal.priceSource };
 }
-
+function quantityAtDate(personal, ticker, date) {
+  const ops = (personal.ops || [])
+    .filter((o) => o.ticker === ticker)
+    .slice()
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || String(a.time || "").localeCompare(String(b.time || "")));
+  if (!ops.length) return null;
+  const upto = String(date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(upto)) return null;
+  let qty = 0;
+  for (const o of ops) {
+    if (String(o.date || "").slice(0, 10) > upto) break;
+    const t = canonicalType(o.type);
+    const q = Number(o.quantity || 0);
+    if (t === "BUY") qty += q;
+    else if (t === "SELL") qty -= q;
+    else if (t === "SPLIT") qty *= q || 1;
+  }
+  return Math.max(0, qty);
+}
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
@@ -2164,15 +2099,29 @@ const server = createServer(async (req, res) => {
   try {
     if (path === "/api/portfolio") {
       if (req.method === "GET") {
-        const personal = hydrate();
         const doc = storeDoc();
-        return json(res, 200, { demo: demoData(), personal, portfolios: storeMeta(doc), activeId: doc.activeId });
+        const wanted = url.searchParams.get("portfolioId") || url.searchParams.get("id") || "";
+        if (wanted && !doc.portfolios.some((p) => p.id === wanted))
+          return json(res, 404, { error: "Портфель не найден", code: "PORTFOLIO_NOT_FOUND" });
+        const personal = hydrate(wanted || undefined);
+        const current = activePortfolio(doc, wanted || undefined);
+        return json(res, 200, {
+          demo: demoData(),
+          personal,
+          portfolios: storeMeta(doc),
+          activeId: current?.id || doc.activeId || "",
+          revision: current?.revision || 0,
+          schemaVersion: SCHEMA_VERSION,
+        });
       }
       if (req.method === "PUT") {
         const body = await readBody(req);
         if (!body || typeof body !== "object" || Array.isArray(body))
           return json(res, 400, { error: "Некорректные данные" });
-        return json(res, 200, saveStore(body));
+        const expected = body.expectedRevision ?? body.portfolioRevision;
+        const targetId = body.portfolioId || url.searchParams.get("id") || undefined;
+        const saved = storage.savePortfolio(targetId, body, { expectedRevision: expected });
+        return json(res, 200, saved);
       }
       return json(res, 405, { error: "Метод не поддерживается" });
     }
@@ -2252,40 +2201,24 @@ const server = createServer(async (req, res) => {
       if (req.method === "POST") {
         const body = (await readBody(req)) || {};
         const created = createPortfolio(body);
-        return json(res, 200, { ok: true, portfolio: { id: created.id, name: created.name, icon: created.icon }, items: storeMeta(storeDoc()) });
+        return json(res, 200, {
+          ok: true,
+          portfolio: { id: created.id, name: created.name, icon: created.icon, revision: created.revision },
+          items: storeMeta(storeDoc()),
+        });
       }
       if (req.method === "DELETE") {
         const id = url.searchParams.get("id") || "";
-        const doc = storeDoc();
-        if (doc.portfolios.length <= 1)
-          return json(res, 400, { error: "Нельзя удалить единственный портфель" });
-        doc.portfolios = doc.portfolios.filter((p) => p.id !== id);
-        if (!doc.portfolios.find((p) => p.id === doc.activeId)) doc.activeId = doc.portfolios[0].id;
-        writeFileSync(STORE, JSON.stringify(doc), "utf8");
-        return json(res, 200, { ok: true, activeId: doc.activeId, items: storeMeta(doc) });
+        const next = storage.deletePortfolio(id);
+        return json(res, 200, { ok: true, activeId: next.activeId, items: storeMeta(next) });
       }
       return json(res, 405, { error: "Метод не поддерживается" });
     }
 
     if (path === "/api/portfolios/select" && req.method === "POST") {
       const body = (await readBody(req)) || {};
-      const doc = storeDoc();
-      const target = doc.portfolios.find((p) => p.id === body.id);
-      if (!target) return json(res, 404, { error: "Портфель не найден" });
-      doc.activeId = target.id;
-      writeFileSync(STORE, JSON.stringify(doc), "utf8");
-      return json(res, 200, { ok: true, activeId: target.id, items: storeMeta(doc) });
-    }
-
-    if (path === "/api/portfolios" && req.method === "DELETE") {
-      const id = url.searchParams.get("id") || "";
-      const doc = storeDoc();
-      if (doc.portfolios.length <= 1)
-        return json(res, 400, { error: "Нельзя удалить единственный портфель" });
-      doc.portfolios = doc.portfolios.filter((p) => p.id !== id);
-      if (!doc.portfolios.find((p) => p.id === doc.activeId)) doc.activeId = doc.portfolios[0].id;
-      writeFileSync(STORE, JSON.stringify(doc), "utf8");
-      return json(res, 200, { ok: true, activeId: doc.activeId, items: storeMeta(doc) });
+      const next = storage.selectPortfolio(body.id);
+      return json(res, 200, { ok: true, activeId: next.activeId, items: storeMeta(next) });
     }
 
     if (path === "/api/tinvest/status") {
@@ -2347,28 +2280,30 @@ const server = createServer(async (req, res) => {
       const incoming = Array.isArray(body?.ops) ? body.ops : [];
       if (!incoming.length) return json(res, 400, { error: "В отчёте нет операций." });
       const personal = hydrate();
-      const existing = new Set((personal.ops || []).map(importKey));
-      const seen = new Set();
-      const fresh = incoming.filter((o) => {
-        const k = importKey(o);
-        if (existing.has(k) || seen.has(k)) return false;
-        seen.add(k);
-        return true;
-      });
+      const { fresh, duplicates } = dedupeIncoming(personal.ops || [], incoming);
       const byType = {};
       for (const o of fresh) {
         const t = canonicalType(o.type);
         byType[t] = (byType[t] || 0) + 1;
       }
       const dates = fresh.map((o) => String(o.date || "").slice(0, 10)).sort();
+      const portfolioId = personal.portfolioId || "";
+      const revision = personal.portfolioRevision ?? 0;
+      const previewToken = createHash("sha256")
+        .update(JSON.stringify({ portfolioId, revision, ops: incoming }))
+        .digest("hex");
       return json(res, 200, {
         total: incoming.length,
         fresh: fresh.length,
-        duplicates: incoming.length - fresh.length,
+        duplicates,
         from: dates[0] || "",
         to: dates[dates.length - 1] || "",
         byType,
         sample: fresh.slice(0, 10),
+        portfolioId,
+        revision,
+        previewToken,
+        warnings: Array.isArray(body?.warnings) ? body.warnings.slice(0, 500) : [],
       });
     }
 
@@ -2376,23 +2311,67 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       const incoming = Array.isArray(body?.ops) ? body.ops : [];
       if (!incoming.length) return json(res, 400, { error: "Нечего импортировать." });
-      const personal = hydrate();
-      const existing = new Set((personal.ops || []).map(importKey));
-      const seen = new Set();
-      const fresh = incoming.filter((o) => {
-        const k = importKey(o);
-        if (existing.has(k) || seen.has(k)) return false;
-        seen.add(k);
-        return true;
-      });
+      const personal = hydrate(body?.portfolioId || undefined);
+      if (body?.previewRevision !== undefined && body?.previewRevision !== null) {
+        if (Number(body.previewRevision) !== Number(personal.portfolioRevision ?? 0)) {
+          return json(res, 409, {
+            error: "Портфель изменился после предпросмотра. Повторите проверку отчёта.",
+            code: "REVISION_CONFLICT",
+          });
+        }
+      }
+      if (body?.previewToken) {
+        const token = createHash("sha256")
+          .update(JSON.stringify({
+            portfolioId: personal.portfolioId || "",
+            revision: personal.portfolioRevision ?? 0,
+            ops: incoming,
+          }))
+          .digest("hex");
+        if (token !== body.previewToken) {
+          return json(res, 409, {
+            error: "Данные отчёта или портфель изменились после предпросмотра. Повторите проверку.",
+            code: "PREVIEW_STALE",
+          });
+        }
+      }
+      const replaceMode = body?.mode === "replace";
+      const deduped = dedupeIncoming(replaceMode ? [] : personal.ops || [], incoming);
+      const fresh = deduped.fresh;
+      const duplicates = deduped.duplicates;
       if (!fresh.length)
-        return json(res, 200, { added: 0, skipped: incoming.length, personal });
-      const merged = mergeImport(personal, fresh, body?.meta || {});
+        return json(res, 200, {
+          added: 0,
+          skipped: duplicates,
+          portfolioId: personal.portfolioId || "",
+          revision: personal.portfolioRevision ?? 0,
+          personal,
+          analyticsStatus: personal.analyticsStatus || "incomplete",
+        });
+      const meta = {
+        ...(body?.meta || {}),
+        broker: body?.meta?.broker || body?.broker || "",
+        source: body?.meta?.source || body?.broker || "",
+      };
+      const basePersonal = replaceMode
+        ? {
+            ...emptyPortfolioData(),
+            mode: "imported",
+            source: meta.broker || meta.source || "Новый отчёт",
+            portfolioId: personal.portfolioId,
+            portfolioRevision: personal.portfolioRevision,
+            reports: personal.reports || [],
+          }
+        : personal;
+      const merged = mergeImport(basePersonal, fresh, meta);
       const next = await rebuildAndSave(merged);
       quoteCache.key = "";
       return json(res, 200, {
         added: fresh.length,
-        skipped: incoming.length - fresh.length,
+        skipped: duplicates,
+        portfolioId: next.portfolioId || "",
+        revision: next.portfolioRevision ?? 0,
+        analyticsStatus: next.analyticsStatus || "ready",
         personal: next,
       });
     }
@@ -2422,59 +2401,80 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/income/future") {
-      const personal = hydrate();
+      const personal = hydrate(url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined);
       const { token } = tokenInfo();
       const holdings = personal.holdings || [];
+      const today = new Date().toISOString().slice(0, 10);
+      const limit = new Date(Date.now() + 365 * 86400e3).toISOString().slice(0, 10);
+      const state = { failed: [] };
       let payments = [];
       let error = null;
       let source = "";
+      let usedFallback = false;
       if (token) {
         try {
-          payments = await futurePayments(token, holdings);
-          source = "Т-Инвестиции";
+          const raw = await futurePayments(token, holdings, state);
+          payments = raw.map(normalizePayment);
+          source = "Т-Инвест";
         } catch (e) {
-          error = e.message;
+          error = e?.message || String(e);
         }
       }
       if (!token || error) {
-        /* Без токена: купоны из снимка импорта + дивиденды из календаря
-           smart-lab. Это и есть те данные, которых не хватало. */
-        const today = new Date().toISOString().slice(0, 10);
-        const limit = new Date(Date.now() + 365 * 86400e3)
-          .toISOString()
-          .slice(0, 10);
-        const baked = (personal.future || []).filter((p) =>
-          inWindow(String(p.date).slice(0, 10), today, limit),
-        );
-        const held = new Map(
-          holdings.filter((h) => h.quantity > 0).map((h) => [h.ticker, h]),
-        );
-        const sl = await smartlabDividends();
+        usedFallback = true;
+        const baked = (personal.future || [])
+          .filter((p) => inWindow(String(p.date || p.paymentDate || "").slice(0, 10), today, limit))
+          .map((p) => normalizePayment(p));
+        const held = new Map(holdings.filter((h) => Number(h.quantity) > 0).map((h) => [h.ticker, h]));
+        let sl = [];
+        try {
+          sl = await smartlabDividends();
+        } catch {
+          sl = [];
+        }
         const slPayments = [];
         for (const d of sl) {
           const h = held.get(d.ticker);
-          if (!h) continue;
-          if (!inWindow(d.date, today, limit)) continue;
-          slPayments.push({
+          if (!h || !inWindow(d.date, today, limit)) continue;
+          const amount = Math.round(d.perShare * Number(h.quantity) * 100) / 100;
+          slPayments.push(normalizePayment({
             id: "sl-" + d.ticker + "-" + d.date,
             date: d.date,
+            paymentDate: d.date,
             ticker: d.ticker,
             title: h.name || d.ticker,
             type: "Дивиденды",
-            /* smart-lab, как и брокер, показывает дивиденд уже после налога:
-               приводим к сумме до налога, чтобы 13% не списывались дважды. */
-            amount:
-              Math.round((d.perShare / 0.87) * h.quantity * 100) / 100,
-            note: "Дивиденд по календарю smart-lab",
-          });
+            basis: "net",
+            gross: null,
+            net: amount,
+            amount,
+            source: "smart-lab",
+            note: "Дивиденд по календарю smart-lab (после налога)",
+          }));
         }
-        payments = [...baked, ...slPayments].sort((a, b) =>
-          a.date.localeCompare(b.date),
-        );
-        source = slPayments.length
-          ? "MOEX и smart-lab"
-          : "MOEX";
+        const mergedMap = new Map();
+        for (const p of [...baked, ...slPayments]) {
+          const k = payoutKey(p);
+          if (!mergedMap.has(k)) mergedMap.set(k, p);
+        }
+        payments = [...mergedMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+        source = slPayments.length ? "MOEX и smart-lab" : baked.length ? "MOEX / снимок" : "MOEX";
       }
+      let reason;
+      if (error) reason = payments.length ? "partial" : "error";
+      else if (state.failed.length) reason = payments.length ? "partial" : "unavailable";
+      else reason = payments.length ? "ok" : "no-data";
+      const message = error
+        ? payments.length
+          ? "Т-Инвест не отдал часть выплат (" + error + "); показаны данные из резервных источников."
+          : "Т-Инвест не отдал выплаты: " + error
+        : state.failed.length
+          ? "Часть бумаг без прогноза: " + state.failed.map((f) => f.ticker).join(", ")
+          : token && !usedFallback
+            ? payments.length
+              ? "Будущие выплаты получены из Т-Инвестиций."
+              : "Т-Инвест не объявил выплат на ближайший год."
+            : "Без токена выплаты собраны из MOEX и календаря smart-lab. Подключите токен Т-Инвестиций, чтобы видеть данные вашего брокера.";
       return json(res, 200, {
         configured: !!token,
         source,
@@ -2482,17 +2482,16 @@ const server = createServer(async (req, res) => {
         dividends: payments.filter((p) => p.type === "Дивиденды"),
         coupons: payments.filter((p) => p.type === "Купон"),
         error,
-        reason: error ? "error" : payments.length ? "ok" : "no-data",
-        message: token
-          ? error
-            ? "Т-Инвестиции не отдали выплаты: " + error
-            : payments.length
-              ? "Будущие выплаты получены из Т-Инвестиций."
-              : "Т-Инвестиции не объявили выплат на ближайший год. Купоны считаются по графику MOEX."
-          : "Без токена выплаты собраны из MOEX и календаря smart-lab. Подключите токен Т-Инвестиций, чтобы видеть данные вашего брокера.",
+        reason,
+        status: reason === "ok" ? "complete" : reason === "partial" ? "partial" : reason === "no-data" ? "empty" : "unavailable",
+        coverage: {
+          requested: holdings.filter((h) => h.kind !== "Кэш" && h.quantity > 0).length,
+          failed: state.failed,
+          fallback: usedFallback,
+        },
+        message,
       });
     }
-
 
     /* ------------------------------------------------ ИИ: настройки --- */
     if (path === "/api/ai/status") {
@@ -2509,7 +2508,12 @@ const server = createServer(async (req, res) => {
             return c.baseUrl || null;
           }
         })(),
-        review: personal.aiReview || null,
+        review: personal.aiReview
+          ? {
+              ...personal.aiReview,
+              stale: personal.aiReview.revision !== undefined && personal.aiReview.revision !== personal.portfolioRevision,
+            }
+          : null,
       });
     }
 
@@ -2534,7 +2538,7 @@ const server = createServer(async (req, res) => {
           signal: AbortSignal.timeout(20000),
         });
         if (!r.ok) throw Error("HTTP " + r.status);
-      } catch (e) {
+      } catch {
         try {
           const probe = await fetch(baseUrl + "/chat/completions", {
             method: "POST",
@@ -2579,7 +2583,9 @@ const server = createServer(async (req, res) => {
     /* ------------------------------------------------- ИИ: вопросы --- */
     if (path === "/api/ai/chat" && req.method === "POST") {
       const body = await readBody(req);
-      const personal = hydrate();
+      if (body?.consent !== true)
+        return json(res, 403, { error: "Нужно подтверждение отправки данных портфеля провайдеру ИИ.", code: "AI_CONSENT_REQUIRED" });
+      const personal = hydrate(url.searchParams.get("portfolioId") || undefined);
       const history = (body.messages || [])
         .filter((m) => m && ["user", "assistant"].includes(m.role))
         .slice(-12)
@@ -2599,7 +2605,10 @@ const server = createServer(async (req, res) => {
 
     /* --------------------------------------------- ИИ: разбор портфеля --- */
     if (path === "/api/ai/review" && req.method === "POST") {
-      const personal = hydrate();
+      const body = await readBody(req);
+      if (body?.consent !== true)
+        return json(res, 403, { error: "Нужно подтверждение отправки данных портфеля провайдеру ИИ.", code: "AI_CONSENT_REQUIRED" });
+      const personal = hydrate(url.searchParams.get("portfolioId") || undefined);
       try {
         const ctx = await portfolioContext(personal);
         const task =
@@ -2617,7 +2626,7 @@ const server = createServer(async (req, res) => {
           ],
           { temperature: 0.3, maxTokens: 1600 },
         );
-        const review = { at: new Date().toISOString(), text: out.reply };
+        const review = { at: new Date().toISOString(), text: out.reply, revision: personal.portfolioRevision ?? 0, portfolioId: personal.portfolioId || "" };
         saveStore({ ...personal, aiReview: review });
         return json(res, 200, { review, usage: out.usage });
       } catch (e) {
@@ -2627,7 +2636,7 @@ const server = createServer(async (req, res) => {
 
     /* ------------------------------------------------ новая аналитика --- */
     if (path === "/api/benchmark") {
-      const personal = hydrate();
+      const personal = hydrate(url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined);
       try {
         const b = await benchmarkOf(personal);
         if (!b) return json(res, 200, { ok: false, reason: "Нет истории для сравнения с IMOEX" });
@@ -2647,13 +2656,13 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/tax") {
-      const personal = hydrate();
+      const personal = hydrate(url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined);
       const year = Number(url.searchParams.get("year")) || new Date().getFullYear();
       return json(res, 200, { ok: true, report: taxReport(personal, year) });
     }
 
     if (path === "/api/dividends") {
-      const personal = hydrate();
+      const personal = hydrate(url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined);
       const { token } = tokenInfo();
       const only = String(url.searchParams.get("ticker") || "").toUpperCase();
       const list = (personal.holdings || []).filter(
@@ -2667,63 +2676,96 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/upcoming") {
-      const personal = hydrate();
+      const personal = hydrate(url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined);
       const { token } = tokenInfo();
       const today = new Date().toISOString().slice(0, 10);
       const days = Math.min(Number(url.searchParams.get("days")) || 365, 730);
       const until = new Date(Date.now() + days * 864e5).toISOString().slice(0, 10);
       const items = [];
-      for (const h of personal.holdings || []) {
+      let partial = false;
+      await Promise.all((personal.holdings || []).map(async (h) => {
         const qty = Number(h.quantity) || 0;
-        if (!qty || h.kind === "Кэш") continue;
+        if (!qty || h.kind === "Кэш") return;
         if (h.kind === "Облигации") {
-          for (const c of await moexFutureCoupons(h.ticker)) {
-            if (c.date < today || c.date > until) continue;
-            items.push({
-              id: "c-" + h.ticker + "-" + c.date,
-              ticker: h.ticker,
-              title: h.name,
-              type: "Купон",
-              date: c.date,
-              amount: Math.round(c.value * qty * 100) / 100,
-              perUnit: c.value,
-              source: "MOEX",
-            });
+          try {
+            for (const c of await moexFutureCoupons(h.ticker)) {
+              if (c.date < today || c.date > until) continue;
+              items.push(normalizePayment({
+                id: "c-" + h.ticker + "-" + c.date,
+                ticker: h.ticker,
+                title: h.name,
+                type: "Купон",
+                date: c.date,
+                paymentDate: c.date,
+                basis: "gross",
+                gross: Math.round(c.value * qty * 100) / 100,
+                net: null,
+                amount: Math.round(c.value * qty * 100) / 100,
+                perUnit: c.value,
+                source: "MOEX",
+              }));
+            }
+          } catch {
+            partial = true;
           }
         } else {
-          for (const d of await dividendsFor(h, token)) {
-            const rec = d.record || d.payment;
-            if (!rec || rec < today || rec > until) continue;
-            const per = Number(d.amountNet || d.amount || 0);
-            items.push({
-              id: "d-" + h.ticker + "-" + rec,
-              ticker: h.ticker,
-              title: h.name,
-              type: "Дивиденд",
-              date: rec,
-              payment: d.payment || null,
-              amount: Math.round(per * qty * 100) / 100,
-              perUnit: per,
-              source: d.source || "",
-            });
+          try {
+            for (const d of await dividendsFor(h, token)) {
+              const recordDate = d.record || d.lastBuyDate || null;
+              const paymentDate = d.payment || null;
+              const date = paymentDate || recordDate;
+              if (!date || date < today || date > until) continue;
+              let entitled = qty;
+              if (recordDate && recordDate <= today) {
+                const at = quantityAtDate(personal, h.ticker, recordDate);
+                if (at !== null) entitled = at;
+              }
+              if (!(entitled > 0)) continue;
+              const one = Number(d.amount || d.amountNet || d.gross || d.net || 0);
+              if (!(one > 0)) continue;
+              const basis = d.basis || (d.gross != null && d.net == null ? "gross" : d.net != null && d.gross == null ? "net" : "gross");
+              items.push(normalizePayment({
+                id: "d-" + h.ticker + "-" + date,
+                ticker: h.ticker,
+                title: h.name,
+                type: "Дивиденды",
+                date,
+                paymentDate,
+                recordDate,
+                lastBuyDate: d.lastBuyDate || recordDate,
+                paymentUnknown: !paymentDate,
+                basis,
+                gross: basis === "gross" ? Math.round(one * entitled * 100) / 100 : null,
+                net: basis === "net" ? Math.round(one * entitled * 100) / 100 : null,
+                amount: Math.round(one * entitled * 100) / 100,
+                perUnit: one,
+                source: d.source || (token ? "T-Invest" : "smart-lab"),
+              }));
+            }
+          } catch {
+            partial = true;
           }
         }
-      }
+      }));
       items.sort((a, b) => a.date.localeCompare(b.date));
       return json(res, 200, {
         ok: true,
         asof: today,
         until,
-        total: Math.round(items.reduce((s, x) => s + x.amount, 0) * 100) / 100,
+        status: partial ? "partial" : items.length ? "ok" : "empty",
+        total: Math.round(items.reduce((s, x) => s + (x.gross ?? x.net ?? x.amount), 0) * 100) / 100,
+        totalNet: Math.round(items.reduce((s, x) => s + (x.net ?? x.gross ?? x.amount), 0) * 100) / 100,
         items,
       });
     }
 
     if (path === "/api/watchlist") {
-      const personal = hydrate();
+      const body = req.method === "POST" ? (await readBody(req)) || {} : {};
+      const personal = hydrate(
+        body.portfolioId || url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined,
+      );
       let list = personal.watchlist || [];
       if (req.method === "POST") {
-        const body = (await readBody(req)) || {};
         const ticker = String(body.ticker || "").toUpperCase();
         if (!ticker) return json(res, 400, { error: "Нужен тикер." });
         list = [...list.filter((w) => w.ticker !== ticker), {
@@ -2759,29 +2801,43 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/rebalance") {
-      const personal = hydrate();
+      const personal = hydrate(url.searchParams.get("portfolioId") || url.searchParams.get("id") || undefined);
       if (req.method === "POST") {
         const body = (await readBody(req)) || {};
+        const targetPersonal = body.portfolioId ? hydrate(body.portfolioId) : personal;
         const deposit = Number(body.deposit) || 0;
         if (Array.isArray(body.targets)) {
-          const targets = body.targets
-            .filter((t) => t && t.ticker)
-            .map((t) => ({ ticker: String(t.ticker).toUpperCase(), weight: Number(t.weight) || 0 }));
-          const next = { ...personal, targets };
+          const seen = new Set();
+          const targets = [];
+          let weightSum = 0;
+          for (const t of body.targets) {
+            const ticker = String(t?.ticker || "").trim().toUpperCase();
+            const weight = Number(t?.weight);
+            if (!ticker) return json(res, 400, { error: "У цели не указан тикер." });
+            if (seen.has(ticker)) return json(res, 400, { error: "Тикер " + ticker + " указан в целях дважды." });
+            if (!Number.isFinite(weight) || weight < 0) return json(res, 400, { error: "Некорректный вес цели " + ticker });
+            seen.add(ticker);
+            weightSum += weight;
+            targets.push({ ticker, weight });
+          }
+          if (weightSum > 100.5) return json(res, 400, { error: "Сумма целевых долей больше 100%." });
+          const next = { ...targetPersonal, targets };
           saveStore(next);
-          return json(res, 200, { ok: true, rebalance: rebalanceOf(next, deposit), targets });
+          return json(res, 200, { ok: true, rebalance: rebalanceOf(next, deposit, { allowSells: body.allowSells }), targets });
         }
-        return json(res, 200, { ok: true, rebalance: rebalanceOf(personal, deposit), targets: personal.targets || [] });
+        return json(res, 200, { ok: true, rebalance: rebalanceOf(targetPersonal, deposit, { allowSells: body.allowSells }), targets: targetPersonal.targets || [] });
       }
       const deposit = Number(url.searchParams.get("deposit")) || 0;
-      return json(res, 200, { ok: true, rebalance: rebalanceOf(personal, deposit), targets: personal.targets || [] });
+      const allowRaw = url.searchParams.get("allowSells");
+      const allowSells = allowRaw === null ? undefined : !["0", "false"].includes(String(allowRaw).toLowerCase());
+      return json(res, 200, { ok: true, rebalance: rebalanceOf(personal, deposit, { allowSells }), targets: personal.targets || [] });
     }
 
     if (path === "/api/tinvest/sync" && req.method === "POST") {
       const { token } = tokenInfo();
       if (!token) return json(res, 400, { error: "Токен Т-Инвест не задан." });
       const body = (await readBody(req)) || {};
-      const personal = hydrate();
+      const personal = hydrate(body.portfolioId || url.searchParams.get("portfolioId") || undefined);
       const days = Math.max(1, Math.min(3650, Number(body.days) || Number(personal.syncDays) || 365));
       try {
         const out = await syncTinvest(personal, days);
@@ -2792,7 +2848,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/series/rebuild" && req.method === "POST") {
-      const personal = hydrate();
+      const body = (await readBody(req)) || {};
+      const personal = hydrate(body.portfolioId || url.searchParams.get("portfolioId") || undefined);
       const next = await rebuildAndSave(personal);
       return json(res, 200, { ok: true, personal: next });
     }
@@ -2822,13 +2879,44 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/export/backup") {
+      /* Явно помечаем: это копия одного активного портфеля, не всего хранилища. */
       const personal = hydrate();
-      const payload = JSON.stringify({ exported: new Date().toISOString(), personal }, null, 1);
+      const payload = JSON.stringify({
+        format: "finport-portfolio",
+        scope: "single",
+        exported: new Date().toISOString(),
+        personal,
+      }, null, 1);
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": `attachment; filename="finport-backup-${todayIso()}.json"`,
+        "Content-Disposition": `attachment; filename="finport-portfolio-${todayIso()}.json"`,
       });
       return res.end(payload);
+    }
+
+    if (path === "/api/export/backup/all") {
+      const payload = JSON.stringify(storage.fullBackup(), null, 1);
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="finport-backup-all-${todayIso()}.json"`,
+        "Cache-Control": "no-store",
+      });
+      return res.end(payload);
+    }
+
+    if (path === "/api/restore/backup" && req.method === "POST") {
+      const body = await readBody(req);
+      const doc = storage.restoreBackup(body);
+      return json(res, 200, {
+        ok: true,
+        activeId: doc.activeId,
+        items: storeMeta(doc),
+        revision: doc.revision,
+      });
+    }
+
+    if (path === "/api/store/backups" && req.method === "GET") {
+      return json(res, 200, { ok: true, backups: storage.listBackups(), schemaVersion: SCHEMA_VERSION });
     }
 
     if (path === "/api/alerts") {
@@ -2924,7 +3012,12 @@ code{background:#1a2231;padding:2px 6px;border-radius:4px}</style>
       }
       return;
     }
-    return json(res, 500, { error: e.message });
+    const status = Number(e?.status) || (e?.code === "REVISION_CONFLICT" ? 409 : 500);
+    return json(res, status, {
+      error: e?.message || "Ошибка сервера",
+      code: e?.code || undefined,
+      recovery: e?.code === "STORE_CORRUPT" ? "Используйте резервную копию; запись остановлена." : undefined,
+    });
   }
 });
 

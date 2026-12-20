@@ -7,7 +7,10 @@ import { writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-const say = (ok, m) => console.log(`${ok ? "  ok  " : " FAIL "} ${m}`);
+const say = (ok, m) => {
+  console.log(`${ok ? "  ok  " : " FAIL "} ${m}`);
+  if (!ok) process.exitCode = 1;
+};
 const tmp = "checks/.tmp-fx.csv";
 const out = "checks/.tmp-fx.json";
 
@@ -34,20 +37,11 @@ const inc = (data.income || []).find((i) => i.type === "Дивиденды");
 say(!!inc, "валютная выплата попала в доходы");
 if (inc) {
   say(inc.amount === 100 && inc.tax === 13, `сумма в валюте: ${inc.amount}, налог ${inc.tax} USD`);
-  say(
-    inc.amountRub === 100 && inc.taxRub === 13,
-    `в рублях по резервному курсу 1:1: ${inc.amountRub} / налог ${inc.taxRub}`,
-  );
+  say(inc.amountRub == null && inc.incomplete === true, `без курса рублёвая сумма не выдумывается: ${inc.amountRub}`);
 }
-const ev = (data.events || []).find((e) => e.type === "Дивиденды");
-say(!!ev && ev.amount > 0, `событие календаря: ${ev?.amount} ₽ (не ноль и не минус)`);
 say(
-  !!ev && Math.abs(ev.amount - (100 - 13)) < 0.01,
-  `событие = сумма минус налог в одной валюте: ${ev?.amount} ₽`,
-);
-say(
-  (data.totals?.dividends || 0) > 0,
-  `дивиденды в итогах: ${data.totals?.dividends}`,
+  data.totals?.incomplete === true && data.totals?.fxMissing?.includes("USD"),
+  `неполнота из-за отсутствия курса отмечена: ${data.totals?.fxMissing}`,
 );
 
 /* внешние движения: пополнение вошло в «Вложено», комиссия — нет */

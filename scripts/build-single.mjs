@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Сборка одноместного приложения: dist/FinPort.mjs
+ * Сборка одноместного приложения: FinPort.mjs в корне проекта
  *
  * Интерфейс, демо-снимок, импортированный портфель и корневой сертификат
  * встраиваются в серверный файл, поэтому запуск — одна команда:
@@ -65,11 +65,26 @@ if (leftover.length) {
 }
 
 /* --------------------------------------------------------- данные ---- */
-const data = readIf(join(ROOT, "data", "portfolio.json"));
+const argv = process.argv.slice(2);
+const PERSONAL = argv.includes("--personal");
+const data = PERSONAL ? readIf(join(ROOT, "data", "portfolio.json")) : null;
 const demo = readIf(join(ROOT, "public", "demo-snapshot.json"));
 const ca = readIf(join(ROOT, "certs", "russian-trusted-ca.pem"));
-if (!data)
-  console.warn("data/portfolio.json не найден — сборка пойдёт с демо-портфелем.");
+if (PERSONAL && data) {
+  console.warn("Внимание: сборка с --personal содержит личный портфель. Не распространяйте этот файл.");
+  try {
+    const parsed = JSON.parse(data);
+    const ops = Array.isArray(parsed.ops) ? parsed.ops.length : 0;
+    const holdings = Array.isArray(parsed.holdings) ? parsed.holdings.length : 0;
+    console.log(`  состав: портфелей ${Array.isArray(parsed.portfolios) ? parsed.portfolios.length : 1}, позиций ${holdings}, операций ${ops}`);
+  } catch {
+    console.warn("  data/portfolio.json не разобран как JSON — проверьте файл до распространения.");
+  }
+} else if (PERSONAL) {
+  console.warn("data/portfolio.json не найден — сборка пойдёт без личного портфеля.");
+} else {
+  console.log("  режим: только демо (для личной сборки используйте --personal)");
+}
 
 /* -------------------------------------------------------- сервер ---- */
 let server = readFileSync(join(ROOT, "server.mjs"), "utf8");

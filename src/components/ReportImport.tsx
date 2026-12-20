@@ -21,6 +21,10 @@ type Preview = {
   to: string;
   byType: Record<string, number>;
   sample: ImportOp[];
+  portfolioId?: string;
+  revision?: number;
+  previewToken?: string;
+  warnings?: string[];
 };
 
 const money = (v: number) =>
@@ -34,7 +38,7 @@ export default function ReportImport({
   onImported,
   onToast,
 }: {
-  onImported: (personal: unknown) => void;
+  onImported: () => void | Promise<void>;
   onToast: (m: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -43,12 +47,14 @@ export default function ReportImport({
   const [fileName, setFileName] = useState("");
   const [report, setReport] = useState<ImportReport | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [showAllWarnings, setShowAllWarnings] = useState(false);
 
   const reset = () => {
     setReport(null);
     setPreview(null);
     setFileName("");
     setError("");
+    setShowAllWarnings(false);
     if (input.current) input.current.value = "";
   };
 
@@ -60,12 +66,13 @@ export default function ReportImport({
     setPreview(null);
     setFileName(file.name);
     try {
+      if (file.size > 40 * 1024 * 1024) throw Error("Файл больше 40 МБ — уменьшите период отчёта или разделите его.");
       const parsed = await parseReportFile(file);
       if (!parsed.ops.length) throw Error("В файле не нашлось операций.");
       const r = await fetch("/api/import/preview", {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ ops: parsed.ops }),
+        body: JSON.stringify({ ops: parsed.ops, warnings: parsed.warnings }),
       });
       const d = await r.json();
       if (!r.ok) throw Error(d.error || "Не удалось проверить отчёт.");
@@ -89,15 +96,22 @@ export default function ReportImport({
         headers: headers(),
         body: JSON.stringify({
           ops: report.ops,
+          warnings: report.warnings,
+          portfolioId: preview.portfolioId,
+          previewRevision: preview.revision,
+          previewToken: preview.previewToken,
           meta: { name: fileName, broker: report.broker },
         }),
       });
       const d = await r.json();
       if (!r.ok) throw Error(d.error || "Импорт не удался.");
-      onImported(d.personal);
+      await onImported();
       onToast(
         d.added
-          ? `Импортировано ${d.added} операций${d.skipped ? `, пропущено ${d.skipped} дублей` : ""}`
+          ? `Импортировано ${d.added} операций${d.skipped ? `, пропущено ${d.skipped} дублей` : ""}` +
+              (d.analyticsStatus === "incomplete" || d.analyticsStatus === "partial"
+                ? " · аналитика будет неполной до загрузки котировок"
+                : "")
           : "Новых операций нет — всё уже есть в портфеле",
       );
       reset();
@@ -210,11 +224,19 @@ export default function ReportImport({
           )}
 
           {report.warnings.length > 0 && (
-            <p className="notice warning">
+            <div className="notice warning">
               <TriangleAlert size={16} />
-              {report.warnings.slice(0, 3).join("; ")}
-              {report.warnings.length > 3 ? " и другие" : ""}
-            </p>
+              <span>
+                Предупреждений: {report.warnings.length}.{" "}
+                {(showAllWarnings ? report.warnings : report.warnings.slice(0, 3)).join("; ")}
+                {!showAllWarnings && report.warnings.length > 3 ? " …" : ""}
+              </span>
+              {report.warnings.length > 3 && (
+                <button className="text-button" onClick={() => setShowAllWarnings((v) => !v)}>
+                  {showAllWarnings ? "Свернуть" : "Показать все"}
+                </button>
+              )}
+            </div>
           )}
 
           {preview.fresh > 0 ? (

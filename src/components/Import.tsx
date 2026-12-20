@@ -205,12 +205,47 @@ export default function Importer({
       const kept = positions.filter((a) => a.quantity > 0);
       const costSum = kept.reduce((s, a) => s + (a.cost || 0), 0);
       const valueSum = kept.reduce((s, a) => s + (a.value || 0), 0);
+      const importedOps =
+        mode === "Сделки"
+          ? trades.map((t, i) => ({
+              id: "legacy-" + Date.now() + "-" + i,
+              date: t.date,
+              type: t.type,
+              ticker: t.ticker,
+              quantity: t.quantity,
+              price: t.price,
+              amount:
+                t.type === "Покупка" || t.type === "BUY"
+                  ? -t.quantity * t.price
+                  : t.quantity * t.price,
+              cashDelta:
+                t.type === "Покупка" || t.type === "BUY"
+                  ? -t.quantity * t.price
+                  : t.quantity * t.price,
+              externalFlow: 0,
+              fee: 0,
+              currency: "RUB",
+              external: false,
+              source: "Ручной импорт",
+              note: "Импорт таблицы сделок",
+            }))
+          : [];
       await onSave({
         ...personal,
         mode: "imported",
+        broker: "Ручной импорт",
         holdings: kept,
         trades,
-        /* Своих операций в таком импорте нет: «Вложено» считаем по цене
+        ops: importedOps,
+        income: [],
+        events: [],
+        future: [],
+        series: {},
+        seriesAdj: {},
+        monthly: [],
+        periodMeta: {},
+        datedSeries: {},
+        /* Своих операций в импорте позиций нет: «Вложено» считаем по цене
            покупки позиций, иначе оно равно нулю, а прибыль — всей стоимости. */
         totals: {
           value: Math.round(valueSum),

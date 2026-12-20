@@ -6,7 +6,10 @@ type RebRow = {
   ticker: string; name: string; weight: number; target: number; value: number;
   targetValue: number; delta: number; lots: number; lotPrice: number; action: string;
 };
-type Reb = { total: number; deposit: number; rows: RebRow[]; plan: { ticker: string; action: string; lots: number; sum: number }[] };
+type Reb = {
+  total: number; deposit: number; cashLeft?: number; allowSells?: boolean; warnings?: string[];
+  rows: RebRow[]; plan: { ticker: string; action: string; lots: number; sum: number; fee?: number }[];
+};
 type Watch = {
   ticker: string; note: string; target: number | null; price: number; nkd: number;
   dividend: number | null; yieldPct: number | null; toTarget: number | null;
@@ -14,55 +17,79 @@ type Watch = {
 type GoalRow = { id: string; name: string; amount: number; date: string; current: number; rate: number };
 
 const monthlyNeed = (g: GoalRow) => {
-  const months = Math.max(
-    1,
-    Math.round((new Date(g.date + "T12:00:00").getTime() - Date.now()) / (30.44 * 86400e3)),
-  );
-  const r = (Number(g.rate) || 12) / 100 / 12;
+  const target = new Date(g.date + "T12:00:00").getTime();
+  if (!Number.isFinite(target)) return { months: 0, need: 0, status: "нет даты" };
+  if (target <= Date.now()) {
+    return { months: 0, need: 0, status: (Number(g.current) || 0) >= Number(g.amount) ? "достигнута" : "просрочена" };
+  }
+  const months = Math.max(1, Math.ceil((target - Date.now()) / (30.4375 * 86400e3)));
+  /* Эффективная месячная ставка — та же, что в forecast() из model.ts. */
+  const r = Math.pow(1 + (Number(g.rate) || 0) / 100, 1 / 12) - 1;
   const fv = (Number(g.current) || 0) * Math.pow(1 + r, months);
   const need = Number(g.amount) - fv;
-  if (need <= 0) return { months, need: 0 };
+  if (need <= 0) return { months, need: 0, status: "достигнута" };
   const pay = r ? (need * r) / (Math.pow(1 + r, months) - 1) : need / months;
-  return { months, need: Math.max(0, pay) };
+  return { months, need: Math.max(0, pay), status: "ok" };
 };
 
 export default function Plan({
   personal,
   save,
   toast,
+  reload,
 }: {
   personal: Personal;
   save: (p: Personal) => Promise<void>;
   toast: (m: string) => void;
+  reload?: () => void;
 }) {
   const [reb, setReb] = useState<Reb | null>(null);
   const [deposit, setDeposit] = useState(0);
+  const [allowSells, setAllowSells] = useState(true);
   const [draft, setDraft] = useState<Record<string, number>>({});
+  const [goalDraft, setGoalDraft] = useState<Record<string, GoalRow>>({});
   const [watch, setWatch] = useState<Watch[]>([]);
   const [newWatch, setNewWatch] = useState({ ticker: "", target: "", note: "" });
   const [busy, setBusy] = useState(false);
 
-  const loadReb = useCallback(async () => {
-    const r = await fetch("/api/rebalance?deposit=" + (deposit || 0), { headers: headers() });
-    const d = await r.json();
+  const fetchReb = useCallback(async () => {
+    const r = await fetch(
+      "/api/rebalance?deposit=" + (deposit || 0) + "&allowSells=" + (allowSells ? "1" : "0") + "&portfolioId=" + encodeURIComponent(personal.portfolioId || ""),
+      { headers: headers() },
+    );
+    return r.json();
+  }, [deposit, allowSells, personal.portfolioId]);
+  const loadReb = async () => {
+    const d = await fetchReb();
     if (d.ok) {
       setReb(d.rebalance);
       setDraft(Object.fromEntries(d.rebalance.rows.map((x: RebRow) => [x.ticker, x.target])));
     }
-  }, [deposit]);
-
-  const loadWatch = useCallback(async () => {
-    const r = await fetch("/api/watchlist", { headers: headers(), signal: AbortSignal.timeout(30000) });
-    const d = await r.json();
+  };
+  const fetchWatch = useCallback(
+    () => fetch("/api/watchlist?portfolioId=" + encodeURIComponent(personal.portfolioId || ""), { headers: headers(), signal: AbortSignal.timeout(30000) }).then((r) => r.json()),
+    [personal.portfolioId],
+  );
+  const loadWatch = async () => {
+    const d = await fetchWatch();
     if (d.ok) setWatch(d.items || []);
-  }, []);
-
+  };
   useEffect(() => {
-    void loadReb();
-  }, [loadReb]);
+    let alive = true;
+    void fetchReb().then((d) => {
+      if (!alive || !d.ok) return;
+      setReb(d.rebalance);
+      setDraft(Object.fromEntries(d.rebalance.rows.map((x: RebRow) => [x.ticker, x.target])));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [fetchReb]);
   useEffect(() => {
-    void loadWatch();
-  }, [loadWatch]);
+    let alive = true;
+    void fetchWatch().then((d) => {
+      if (alive && d.ok) setWatch(d.items || []);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [fetchWatch]);
 
   const saveTargets = async () => {
     setBusy(true);
@@ -78,12 +105,17 @@ export default function Plan({
       const r = await fetch("/api/rebalance", {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ targets, deposit }),
+        body: JSON.stringify({ targets, deposit, allowSells, portfolioId: personal.portfolioId }),
       });
       const d = await r.json();
+      if (!r.ok || !d.ok) {
+        toast(d.error || "Не удалось сохранить цели");
+        return;
+      }
       if (d.ok) {
         setReb(d.rebalance);
         toast("Целевые доли сохранены");
+        reload?.();
       }
     } finally {
       setBusy(false);
@@ -99,11 +131,13 @@ export default function Plan({
         ticker: newWatch.ticker.trim().toUpperCase(),
         target: Number(newWatch.target) || null,
         note: newWatch.note,
+        portfolioId: personal.portfolioId,
       }),
     });
     setNewWatch({ ticker: "", target: "", note: "" });
     toast("Бумага добавлена в список наблюдения");
     void loadWatch();
+    reload?.();
   };
 
   const goals: GoalRow[] = (personal.goals || []) as GoalRow[];
@@ -120,6 +154,17 @@ export default function Plan({
   };
   const patchGoal = async (id: string, patch: Partial<GoalRow>) => {
     await save({ ...personal, goals: goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
+    setGoalDraft((d) => {
+      const next = { ...d };
+      delete next[id];
+      return next;
+    });
+  };
+  const saveGoalDraft = async (g: GoalRow) => {
+    const d = goalDraft[g.id];
+    if (!d) return;
+    await patchGoal(g.id, d);
+    toast("Цель сохранена");
   };
   const dropGoal = async (id: string) => {
     await save({ ...personal, goals: goals.filter((g) => g.id !== id) });
@@ -142,13 +187,21 @@ export default function Plan({
                 onChange={(e) => setDeposit(Number(e.target.value) || 0)}
               />
             </label>
+            <label className="field-inline">
+              <span>Продажи</span>
+              <input
+                type="checkbox"
+                checked={allowSells}
+                onChange={(e) => setAllowSells(e.target.checked)}
+              />
+            </label>
             <button className="secondary" onClick={() => void loadReb()} disabled={busy}>
               <RefreshCw size={14} /> Пересчитать
             </button>
           </div>
         </div>
         <p className="muted small-text">
-          Целевые доли считаются от всей суммы: бумаги + кэш + пополнение. Лоты округляются до целых.
+          Целевые доли считаются от всей суммы: бумаги + кэш + пополнение. Лоты целые, комиссия и общий бюджет учитываются; при выключенных продажах докупка только на доступные деньги.
         </p>
         {!reb || !reb.rows.length ? (
           <p className="notice">Задайте целевые доли кнопкой «Пересчитать» после ввода — они сохранятся.</p>
@@ -190,7 +243,8 @@ export default function Plan({
                 Сохранить цели
               </button>
               <span className="muted small-text">
-                Всего с пополнением: {rub(reb.total)}.
+                Всего с пополнением: {rub(reb.total)}. Свободный остаток: {rub(reb.cashLeft ?? 0)}.
+                {reb.warnings?.length ? " " + reb.warnings.join(" ") : ""}
                 {reb.plan.length
                   ? " План: " +
                     reb.plan.map((p) => `${p.action} ${p.lots} лот. ${p.ticker}`).join(", ") +
@@ -250,8 +304,9 @@ export default function Plan({
                         className="icon-button"
                         aria-label="Убрать"
                         onClick={async () => {
-                          await fetch("/api/watchlist?ticker=" + w.ticker, { method: "DELETE", headers: headers() });
+                          await fetch("/api/watchlist?ticker=" + encodeURIComponent(w.ticker) + "&portfolioId=" + encodeURIComponent(personal.portfolioId || ""), { method: "DELETE", headers: headers() });
                           void loadWatch();
+                          reload?.();
                         }}
                       >
                         <Trash2 size={14} />
@@ -277,31 +332,48 @@ export default function Plan({
         {goals.length ? (
           <div className="goal-grid">
             {goals.map((g) => {
-              const need = monthlyNeed(g);
-              const progress = g.amount ? Math.min(100, (g.current / g.amount) * 100) : 0;
+              const d = goalDraft[g.id] || g;
+              const changed = !!goalDraft[g.id];
+              const need = monthlyNeed(d);
+              const progress = d.amount ? Math.min(100, (d.current / d.amount) * 100) : 0;
+              const update = (patch: Partial<GoalRow>) =>
+                setGoalDraft((prev) => ({ ...prev, [g.id]: { ...d, ...patch } }));
               return (
                 <div className="goal-card" key={g.id}>
                   <div className="goal-head">
                     <input
                       className="goal-name"
-                      value={g.name}
-                      onChange={(e) => void patchGoal(g.id, { name: e.target.value })}
+                      value={d.name}
+                      onChange={(e) => update({ name: e.target.value })}
                     />
                     <button className="icon-button" aria-label="Удалить" onClick={() => void dropGoal(g.id)}>
                       <Trash2 size={14} />
                     </button>
                   </div>
                   <div className="goal-values">
-                    <label>Цель, ₽<input type="number" value={g.amount} onChange={(e) => void patchGoal(g.id, { amount: Number(e.target.value) })} /></label>
-                    <label>Уже есть, ₽<input type="number" value={g.current} onChange={(e) => void patchGoal(g.id, { current: Number(e.target.value) })} /></label>
-                    <label>Срок<input type="date" value={g.date} onChange={(e) => void patchGoal(g.id, { date: e.target.value })} /></label>
-                    <label>Доходность, %<input type="number" value={g.rate} onChange={(e) => void patchGoal(g.id, { rate: Number(e.target.value) })} /></label>
+                    <label>Цель, ₽<input type="number" value={d.amount} onChange={(e) => update({ amount: Number(e.target.value) })} /></label>
+                    <label>Уже есть, ₽<input type="number" value={d.current} onChange={(e) => update({ current: Number(e.target.value) })} /></label>
+                    <label>Срок<input type="date" value={d.date} onChange={(e) => update({ date: e.target.value })} /></label>
+                    <label>Доходность, %<input type="number" value={d.rate} onChange={(e) => update({ rate: Number(e.target.value) })} /></label>
                   </div>
                   <div className="progress"><i style={{ width: progress + "%" }} /></div>
                   <div className="goal-foot">
-                    <span>{num(progress, 1)}% · {need.months} мес.</span>
-                    <b>{need.need ? rub(need.need) + " / мес." : "цель достигнута"}</b>
+                    <span>{num(progress, 1)}% · {need.months} мес. · эффективная ставка {num(d.rate, 1)}%</span>
+                    <b>
+                      {need.status === "достигнута"
+                        ? "цель достигнута"
+                        : need.status === "просрочена"
+                          ? "срок прошёл"
+                          : need.status === "нет даты"
+                            ? "укажите дату"
+                            : rub(need.need) + " / мес."}
+                    </b>
                   </div>
+                  {changed && (
+                    <button className="secondary" onClick={() => void saveGoalDraft(g)}>
+                      Сохранить цель
+                    </button>
+                  )}
                 </div>
               );
             })}

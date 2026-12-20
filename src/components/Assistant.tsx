@@ -87,7 +87,9 @@ export default function Assistant({
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
-  const send = async (text: string) => {
+  const [consent, setConsent] = useState(() => localStorage.getItem("pf_ai_consent") === "1");
+  const [pending, setPending] = useState<{ kind: "chat"; text: string } | { kind: "review" } | null>(null);
+  const sendNow = async (text: string) => {
     const q = text.trim();
     if (!q || busy) return;
     setErr("");
@@ -99,7 +101,7 @@ export default function Assistant({
       const r = await fetch("/api/ai/chat", {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ messages: next }),
+        body: JSON.stringify({ messages: next, consent: true }),
         signal: AbortSignal.timeout(140000),
       });
       const d = await r.json();
@@ -111,14 +113,21 @@ export default function Assistant({
       setBusy("");
     }
   };
-
-  const review = async () => {
+  const send = async (text: string) => {
+    if (!consent) {
+      setPending({ kind: "chat", text });
+      return;
+    }
+    await sendNow(text);
+  };
+  const reviewNow = async () => {
     setErr("");
     setBusy("review");
     try {
       const r = await fetch("/api/ai/review", {
         method: "POST",
         headers: headers(),
+        body: JSON.stringify({ consent: true }),
         signal: AbortSignal.timeout(150000),
       });
       const d = await r.json();
@@ -135,6 +144,26 @@ export default function Assistant({
     } finally {
       setBusy("");
     }
+  };
+  const review = async () => {
+    if (!consent) {
+      setPending({ kind: "review" });
+      return;
+    }
+    await reviewNow();
+  };
+  const allowPending = async () => {
+    const p = pending;
+    if (!p) return;
+    setConsent(true);
+    localStorage.setItem("pf_ai_consent", "1");
+    setPending(null);
+    if (p.kind === "chat") await sendNow(p.text);
+    else await reviewNow();
+  };
+  const revokeConsent = () => {
+    setConsent(false);
+    localStorage.removeItem("pf_ai_consent");
   };
 
   const suggestions = [
@@ -232,6 +261,30 @@ export default function Assistant({
       </div>
 
       {err && <p className="error">{err}</p>}
+
+      {pending && (
+        <div className="notice warning" role="alert">
+          <ShieldAlert size={16} />
+          Отправить провайдеру {status.host || status.baseUrl || "ИИ"} ({status.model || "модель"}) состав портфеля, позиции, прибыль, цель и заголовки новостей?
+          {" "}Данные не отправляются без вашего согласия.
+          <button className="text-button" onClick={() => void allowPending()}>
+            Разрешить
+          </button>
+          <button className="text-button" onClick={() => setPending(null)}>
+            Отмена
+          </button>
+        </div>
+      )}
+      <div className="ai-consent muted small-text">
+        {consent ? (
+          <>
+            Согласие на отправку данных действует до отзыва.{" "}
+            <button className="text-button" onClick={revokeConsent}>Отозвать</button>
+          </>
+        ) : (
+          "Перед первой отправкой спросим подтверждение."
+        )}
+      </div>
 
       <form
         className="ai-form"

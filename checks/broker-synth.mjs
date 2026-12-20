@@ -6,7 +6,10 @@ import XLSX from "xlsx";
 import { writeFileSync, readFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-const say = (ok, m) => console.log(`${ok ? "  ok  " : " FAIL "} ${m}`);
+const say = (ok, m) => {
+  console.log(`${ok ? "  ok  " : " FAIL "} ${m}`);
+  if (!ok) process.exitCode = 1;
+};
 const dir = "checks/.tmp-broker";
 mkdirSync(dir, { recursive: true });
 const xlsx = `${dir}/broker-report.xlsx`;

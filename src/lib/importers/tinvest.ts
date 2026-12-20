@@ -68,12 +68,14 @@ export function parseTinvest(buffer: ArrayBuffer): ImportReport {
         const m = headerMap(row, [
           "Номер сделки",
           "Дата заключения",
+          "Время",
           "Вид сделки",
           "Наименование актива",
           "Код актива",
           "Цена за единицу",
           "Количество",
           "Сумма (без НКД)",
+          "Сумма сделки",
           "НКД",
           "Валюта расчетов",
           "Комиссия брокера",
@@ -94,12 +96,24 @@ export function parseTinvest(buffer: ArrayBuffer): ImportReport {
         if (!type || !date || !ticker) continue;
         const qty = num(row[head["Количество"]]);
         const price = num(row[head["Цена за единицу"]]);
+        const gross = head["Сумма (без НКД)"] !== undefined
+          ? num(row[head["Сумма (без НКД)"]])
+          : head["Сумма сделки"] !== undefined
+            ? num(row[head["Сумма сделки"]])
+            : qty * price;
+        if (!Number.isFinite(qty) || !Number.isFinite(price) || qty <= 0 || price < 0) {
+          warnings.push(`Сделка ${deal} от ${date}: некорректное количество или цена`);
+          continue;
+        }
         ops.push({
           date,
+          time: head["Время"] !== undefined ? clean(row[head["Время"]]) : undefined,
           type,
           ticker,
           quantity: qty,
           price,
+          gross: Number.isFinite(gross) ? gross : qty * price,
+          accruedInterest: head["НКД"] !== undefined ? num(row[head["НКД"]]) : 0,
           amount: 0,
           fee:
             num(row[head["Комиссия брокера"]]) +
@@ -107,6 +121,8 @@ export function parseTinvest(buffer: ArrayBuffer): ImportReport {
             num(row[head["Комиссия клир. центра"]]),
           currency: clean(row[head["Валюта расчетов"]]) || "RUB",
           external: false,
+          externalId: "tin-trade-" + deal,
+          source: "Т-Инвест",
           note: `${qty} шт. по ${price}`,
         });
       }
@@ -116,7 +132,7 @@ export function parseTinvest(buffer: ArrayBuffer): ImportReport {
     if (/^2\./.test(title)) {
       let head: Record<string, number> | null = null;
       for (const row of block) {
-        const m = headerMap(row, ["Дата", "Дата исполнения", "Операция", "Сумма зачисления", "Сумма списания", "Примечание"]);
+        const m = headerMap(row, ["Дата", "Время", "Дата исполнения", "Операция", "Валюта", "Сумма зачисления", "Сумма списания", "Примечание"]);
         if (hasAll(m, ["Операция", "Сумма зачисления", "Сумма списания"])) {
           head = m;
           continue;
@@ -134,27 +150,38 @@ export function parseTinvest(buffer: ArrayBuffer): ImportReport {
         if (/выплата доходов/i.test(kind)) {
           const isin = (note.match(/ISIN:\s*([A-Z0-9]+)/i) || [])[1] || "";
           const ticker = byIsin.get(isin) || isin;
+          const coupon = /облигаци|купон/i.test(note);
           ops.push({
             date,
+            time: head["Время"] !== undefined ? clean(row[head["Время"]]) : undefined,
             type: "DIVIDEND",
+            incomeType: coupon ? "COUPON" : "DIVIDEND",
             ticker,
             quantity: 0,
             price: 0,
             amount,
             fee: 0,
-            currency: "RUB",
+            tax: 0,
+            currency: clean(row[head["Валюта"]]) || "RUB",
             external: false,
-            note: /облигаци/i.test(note) ? "Купон" : "Дивиденд",
+            source: "Т-Инвест",
+            externalId: clean(note.match(/Референс КД:\s*([A-Za-z0-9-]+)/)?.[1] || ""),
+            note: coupon ? "Купон" : "Дивиденд",
           });
-        } else if (/^покупка\/продажа|^комисси|^налог/i.test(kind)) {
-          ops.push({ date, type: "CASH_OUT", ticker: "", quantity: 0, price: 0, amount, fee: 0, currency: "RUB", external: false, note: kind });
-        } else if (/пополнение|ввод|зачисление денежных/i.test(kind)) {
-          ops.push({ date, type: "CASH_IN", ticker: "", quantity: 0, price: 0, amount, fee: 0, currency: "RUB", external: true, note: kind });
-        } else if (/вывод|списание денежных/i.test(kind)) {
-          ops.push({ date, type: "CASH_OUT", ticker: "", quantity: 0, price: 0, amount, fee: 0, currency: "RUB", external: true, note: kind });
         } else {
-          warnings.push(`Операция «${kind}» от ${date} не распознана — считаю внутренней`);
-          ops.push({ date, type: amount > 0 ? "CASH_IN" : "CASH_OUT", ticker: "", quantity: 0, price: 0, amount, fee: 0, currency: "RUB", external: false, note: kind });
+          const cashTime = head["Время"] !== undefined ? clean(row[head["Время"]]) : undefined;
+          const cashCurrency = clean(row[head["Валюта"]]) || "RUB";
+          const common = { date, time: cashTime, ticker: "", quantity: 0, price: 0, amount, fee: 0, currency: cashCurrency, source: "Т-Инвест", note: kind, externalId: clean(kind) + "-" + date + "-" + cashTime + "-" + amount };
+          if (/^покупка\/продажа|^комисси|^налог/i.test(kind)) {
+            ops.push({ ...common, type: "CASH_OUT", external: false });
+          } else if (/пополнение|ввод|зачисление денежных/i.test(kind)) {
+            ops.push({ ...common, type: "CASH_IN", external: true });
+          } else if (/вывод|списание денежных/i.test(kind)) {
+            ops.push({ ...common, type: "CASH_OUT", external: true });
+          } else {
+            warnings.push(`Операция «${kind}» от ${date} не распознана — считаю внутренней`);
+            ops.push({ ...common, type: amount > 0 ? "CASH_IN" : "CASH_OUT", external: false });
+          }
         }
       }
     }
@@ -165,6 +192,6 @@ export function parseTinvest(buffer: ArrayBuffer): ImportReport {
     broker: "Т-Инвестиции",
     period: { from: dates[0] || "", to: dates[dates.length - 1] || "" },
     ops,
-    warnings: [...new Set(warnings)].slice(0, 20),
+    warnings: [...new Set(warnings)],
   };
 }

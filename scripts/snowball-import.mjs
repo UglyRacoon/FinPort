@@ -299,7 +299,13 @@ const OP_LABEL = {
 };
 
 const fx = OFFLINE
-  ? { USD: null, CNY: null, EUR: null, date: null }
+  ? {
+      USD: Number(process.env.FINPORT_FX_USD) > 0 ? Number(process.env.FINPORT_FX_USD) : null,
+      CNY: Number(process.env.FINPORT_FX_CNY) > 0 ? Number(process.env.FINPORT_FX_CNY) : null,
+      EUR: null,
+      date: null,
+      source: "тестовый курс",
+    }
   : await fxRates();
 const rateFor = (unit) => {
   if (!unit || unit === "SUR" || unit === "RUB") return 1;
@@ -318,6 +324,14 @@ let couponsTotal = 0;
 let investedTotal = 0;
 let withdrawnTotal = 0;
 let taxTotal = 0;
+const fxMissing = new Set();
+const toRub = (amount, currency) => {
+  if (currency === "RUB") return amount;
+  const r = Number(fx[currency]);
+  if (r > 0) return amount * r;
+  fxMissing.add(currency);
+  return null;
+};
 
 const pos = (secid) => {
   if (!positions.has(secid)) positions.set(secid, { qty: 0, cost: 0, lastPrice: 0 });
@@ -350,32 +364,45 @@ for (const r of rows) {
      Расчёты по сделкам, комиссии и налоги тоже двигают кэш, но вложенный
      капитал не меняют: их помечаем External=false. */
   const external = String(r.External ?? "true").toLowerCase() !== "false";
-  let rate = currency === "RUB" ? 1 : fx[currency] || 0;
-  if (!rate && currency !== "RUB") {
-    /* Курс не пришёл (ЦБ недоступен): считаем 1:1, чтобы валютная выплата
-       не превратилась в ноль и не ушла в минус. Ошибку видно в консоли. */
-    console.warn(`  нет курса ${currency}: сумма учтена как 1:1`);
-    rate = 1;
+  const rate = currency === "RUB" ? 1 : Number(fx[currency]) > 0 ? Number(fx[currency]) : null;
+  if (rate === null) {
+    fxMissing.add(currency);
+    console.warn(`  нет курса ${currency}: рублёвая оценка помечена как неполная`);
   }
+  const rubOf = (v) => (rate === null ? null : v * rate);
 
   if (type === "CASH_IN") {
     if (currency === "RUB") {
       cashRub += qty;
-      if (external) investedTotal += qty;
     } else cashFx[currency] = (cashFx[currency] || 0) + qty;
-    ops.push({ ...base, amount: currency === "RUB" ? qty : 0, external });
+    const rub = toRub(qty, currency);
+    if (external && rub !== null) investedTotal += rub;
+    ops.push({
+      ...base,
+      amount: rub !== null ? round(rub) : 0,
+      amountOriginal: round(qty),
+      amountRub: rub !== null ? round(rub) : null,
+      external,
+      externalFlow: external && rub !== null ? round(rub) : 0,
+    });
   } else if (type === "CASH_OUT") {
     if (currency === "RUB") {
       cashRub -= qty;
-      if (external) withdrawnTotal += qty;
     } else cashFx[currency] = (cashFx[currency] || 0) - qty;
-    ops.push({ ...base, amount: currency === "RUB" ? -qty : 0, external });
+    const rub = toRub(qty, currency);
+    if (external && rub !== null) withdrawnTotal += rub;
+    ops.push({
+      ...base,
+      amount: rub !== null ? -round(rub) : 0,
+      amountOriginal: round(-qty),
+      amountRub: rub !== null ? -round(rub) : null,
+      external,
+      externalFlow: external && rub !== null ? -round(rub) : 0,
+    });
   } else if (type === "BUY" || type === "SELL") {
     const p = pos(secid);
     const gross = price * qty;
     const buy = type === "BUY";
-    /* В отчётах брокеров деньги по сделке приходят отдельной строкой
-       (расчёт по сделке), поэтому сама сделка может не двигать кэш. */
     const noCash = String(r.DoNotAdjustCash || "").toLowerCase() === "true";
     const cashDelta = noCash ? 0 : (buy ? -1 : 1) * (gross + nkd) - fee;
     if (currency === "RUB") cashRub += cashDelta;
@@ -389,7 +416,16 @@ for (const r of rows) {
       p.qty -= qty;
     }
     p.lastPrice = price;
-    ops.push({ ...base, amount: cashDelta, gross });
+    const rubDelta = rubOf(cashDelta);
+    ops.push({
+      ...base,
+      amount: rubDelta !== null ? round(rubDelta) : 0,
+      cashDelta: rubDelta !== null ? round(rubDelta) : round(cashDelta),
+      gross: round(gross),
+      accruedInterest: round(nkd),
+      external: false,
+      externalFlow: 0,
+    });
   } else if (type === "SPLIT") {
     const p = pos(secid);
     const ratio = price > 0 ? price : 1;
@@ -397,49 +433,69 @@ for (const r of rows) {
       p.qty *= ratio;
       p.lastPrice /= ratio;
     }
-    ops.push({ ...base, amount: 0, ratio });
+    ops.push({ ...base, quantity: ratio, amount: 0, cashDelta: 0, externalFlow: 0, external: false, ratio });
   } else if (type === "DIVIDEND") {
-    // Price — на бумагу, Quantity — сумма выплаты в валюте выплаты
     const amount = qty || price;
-    const rubAmount = amount * rate;
-    const taxRub = fee * rate;
+    const rubAmount = rubOf(amount);
+    const taxRub = rubOf(fee);
     if (currency === "RUB") cashRub += amount - fee;
     else cashFx[currency] = (cashFx[currency] || 0) + amount - fee;
     const coupon = isBondId(secid);
-    if (coupon) couponsTotal += rubAmount - taxRub;
-    else dividendsTotal += rubAmount - taxRub;
-    taxTotal += taxRub;
+    if (rubAmount !== null && taxRub !== null) {
+      if (coupon) couponsTotal += rubAmount - taxRub;
+      else dividendsTotal += rubAmount - taxRub;
+      taxTotal += taxRub;
+    }
     income.push({
       id: `inc-${income.length}`,
       date,
       ticker: secid,
       type: coupon ? "Купон" : "Дивиденды",
       amount: round(amount),
-      amountRub: round(rubAmount),
+      amountRub: rubAmount === null ? null : round(rubAmount),
       tax: round(fee),
-      taxRub: round(taxRub),
+      taxRub: taxRub === null ? null : round(taxRub),
       currency,
+      incomplete: rubAmount === null,
+      source: "Snowball",
     });
-    ops.push({ ...base, amount: round((amount - fee) * rate) });
+    const rubOps = rubOf(amount - fee);
+    ops.push({
+      ...base,
+      amount: rubOps !== null ? round(rubOps) : 0,
+      cashDelta: rubOps !== null ? round(rubOps) : 0,
+      amountOriginal: round(amount - fee),
+      amountRub: rubOps !== null ? round(rubOps) : null,
+      tax: round(fee),
+      external: false,
+      externalFlow: 0,
+      incomeType: coupon ? "COUPON" : "DIVIDEND",
+    });
   } else if (type === "AMORTISATION") {
     const amount = qty || price;
     const p = pos(secid);
     if (currency === "RUB") cashRub += amount - fee;
     else cashFx[currency] = (cashFx[currency] || 0) + amount - fee;
-    p.cost = Math.max(0, p.cost - amount * rate);
-    couponsTotal += amount * rate;
+    const rubAmount = rubOf(amount);
+    if (rubAmount !== null) {
+      p.cost = Math.max(0, p.cost - rubAmount);
+      couponsTotal += rubAmount;
+    }
     income.push({
       id: `inc-${income.length}`,
       date,
       ticker: secid,
       type: "Амортизация",
       amount: round(amount),
-      amountRub: round(amount * rate),
+      amountRub: rubAmount === null ? null : round(rubAmount),
       tax: round(fee),
-      taxRub: round(fee * rate),
+      taxRub: rubOf(fee) === null ? null : round(rubOf(fee)),
       currency,
+      incomplete: rubAmount === null,
+      source: "Snowball",
     });
-    ops.push({ ...base, amount: round((amount - fee) * rate) });
+    const rubOps = rubOf(amount - fee);
+    ops.push({ ...base, amount: rubOps !== null ? round(rubOps) : 0, cashDelta: rubOps !== null ? round(rubOps) : 0, external: false, externalFlow: 0 });
   } else if (type === "REPAYMENT") {
     const gross = price * qty;
     const p = pos(secid);
@@ -448,20 +504,24 @@ for (const r of rows) {
     const share = p.qty > 0 ? Math.min(1, qty / p.qty) : 0;
     p.cost -= p.cost * share;
     p.qty -= qty;
-    couponsTotal += gross * rate;
+    const rubGross = rubOf(gross);
+    if (rubGross !== null) couponsTotal += rubGross;
     income.push({
       id: `inc-${income.length}`,
       date,
       ticker: secid,
       type: "Погашение",
       amount: round(gross),
-      amountRub: round(gross * rate),
+      amountRub: rubGross === null ? null : round(rubGross),
       tax: round(fee),
       currency,
+      incomplete: rubGross === null,
+      source: "Snowball",
     });
-    ops.push({ ...base, amount: round((gross - fee) * rate), gross });
+    const rubOps = rubOf(gross - fee);
+    ops.push({ ...base, amount: rubOps !== null ? round(rubOps) : 0, cashDelta: rubOps !== null ? round(rubOps) : 0, gross: round(gross), external: false, externalFlow: 0 });
   } else {
-    ops.push({ ...base, amount: 0 });
+    ops.push({ ...base, amount: 0, cashDelta: 0, external: false, externalFlow: 0 });
   }
 }
 
@@ -516,7 +576,7 @@ for (const [secid, p] of positions) {
 holdings.sort((a, b) => b.value - a.value);
 
 /* ------------------------------------------------ денежные остатки ---- */
-const cnyValue = (cashFx.CNY || 0) * (fx.CNY || 0);
+const cnyValue = fx.CNY > 0 ? (cashFx.CNY || 0) * fx.CNY : 0;
 /* Отрицательный остаток — это маржинальный долг: он тоже часть портфеля,
    иначе оценка и структура завышены. */
 if (Math.abs(cashRub) > 0.5) {
@@ -556,7 +616,7 @@ const events = income
     title: nameOf.get(i.ticker) || (isBondId(i.ticker) ? "Облигация" : i.ticker),
     type: i.type,
     date: i.date,
-    amount: round(i.amountRub - (i.taxRub ?? i.tax)),
+    amount: i.amountRub == null ? 0 : round(i.amountRub - (i.taxRub ?? 0)),
     note:
       i.tax > 0
         ? `Удержан налог ${round(i.tax)} ${i.currency}`
@@ -722,6 +782,9 @@ if (!OFFLINE) {
 
 /* -------------------------------------------------------- результат --- */
 const totals = {
+  complete: fxMissing.size === 0,
+  incomplete: fxMissing.size > 0,
+  fxMissing: [...fxMissing],
   value: round(holdings.reduce((s, h) => s + h.value, 0)),
   cost: round(holdings.reduce((s, h) => s + h.cost, 0)),
   cash: round(cashRub),
@@ -737,6 +800,7 @@ const totals = {
 const payload = {
   version: 2,
   mode: "imported",
+  broker: "Snowball",
   source: "Экспорт операций Snowball",
   asof,
   first: firstDate,
@@ -766,6 +830,13 @@ const payload = {
     amount: round(o.amount || 0),
     fee: round(o.fee || 0),
     currency: o.currency,
+    external: o.external,
+    cashDelta: o.cashDelta !== undefined ? round(o.cashDelta) : round(o.amount || 0),
+    externalFlow: o.externalFlow !== undefined ? round(o.externalFlow) : 0,
+    amountRub: o.amountRub !== undefined ? o.amountRub : undefined,
+    amountOriginal: o.amountOriginal !== undefined ? o.amountOriginal : undefined,
+    externalId: o.externalId || undefined,
+    source: "Snowball",
   })),
   income,
   events,

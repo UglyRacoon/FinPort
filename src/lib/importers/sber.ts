@@ -98,6 +98,8 @@ export function parseSber(html: string): ImportReport {
       const iNkd = colOf(header, "НКД");
       const iFeeB = colOf(header, "Комиссия Брокера");
       const iFeeE = colOf(header, "Комиссия Биржи");
+      const iSum = colOf(header, "Сумма");
+      const iTime = colOf(header, "Время");
       for (const r of rows.slice(headIdx + 1)) {
         const date = isoDate(r[iDate]);
         if (!date) continue;
@@ -109,16 +111,21 @@ export function parseSber(html: string): ImportReport {
         }
         const qty = num(r[iQty]);
         const price = num(r[iPrice]);
+        const gross = iSum >= 0 ? num(r[iSum]) : NaN;
         ops.push({
           date,
+          time: iTime >= 0 ? clean(r[iTime]) : undefined,
           type,
           ticker: clean(r[iCode]).toUpperCase(),
           quantity: qty,
           price,
+          gross: Number.isFinite(gross) && gross > 0 ? gross : undefined,
+          accruedInterest: iNkd >= 0 ? num(r[iNkd]) : 0,
           amount: 0,
           fee: num(r[iFeeB]) + num(r[iFeeE]),
           currency: "RUB",
           external: false,
+          source: "Сбербанк",
           note: `Сделка${qty ? " · " + qty + " шт. по " + price : ""}${num(r[iNkd]) ? " · НКД " + num(r[iNkd]) : ""}`,
         });
       }
@@ -178,9 +185,9 @@ export function parseSber(html: string): ImportReport {
         const amount = num(r[iSum]);
         if (!date || !amount) continue;
         const kind = clean(r[iKind]);
-        if (ops.some((o) => o.date === date && Math.abs(o.amount - amount) < 0.01)) continue;
         const name = kind.replace(/Зачисление дивидендов\s*/i, "").replace(/\.\s*Налог удержан\.?/i, "");
         const ticker = matchTicker(name, securities, byName);
+        if (ops.some((o) => o.type === "DIVIDEND" && o.date === date && Math.abs(o.amount - amount) < 0.01 && (!ticker || !o.ticker || o.ticker === ticker))) continue;
         ops.push({
           date,
           type: "DIVIDEND",
@@ -191,6 +198,8 @@ export function parseSber(html: string): ImportReport {
           fee: 0,
           currency: "RUB",
           external: false,
+          source: "Сбербанк",
+          incomeType: "DIVIDEND",
           note: "Дивиденд по отчёту брокера (налог удержан)",
         });
       }

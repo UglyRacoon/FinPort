@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { RefreshCw, Clock } from "lucide-react";
 import { headers, type Personal } from "../lib/model";
 
@@ -20,12 +20,6 @@ export default function SyncPanel({
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
 
-  useEffect(() => {
-    setDays(personal.syncDays ?? 365);
-    setMinutes(personal.syncEvery ?? 60);
-    setEnabled(personal.syncEnabled ?? true);
-  }, [personal.syncDays, personal.syncEvery, personal.syncEnabled]);
-
   const run = async () => {
     setBusy(true);
     setResult("");
@@ -33,13 +27,19 @@ export default function SyncPanel({
       const r = await fetch("/api/tinvest/sync", {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ days }),
+        body: JSON.stringify({ days, portfolioId: personal.portfolioId }),
         signal: AbortSignal.timeout(120000),
       });
       const d = await r.json();
       if (!r.ok) throw Error(d.error || "Синхронизация не удалась");
-      setResult(`Добавлено ${d.added}, уже было ${d.skipped}`);
-      toast(d.added ? `Загружено сделок: ${d.added}` : "Новых сделок нет");
+      setResult(
+        d.message ||
+          `Добавлено ${d.added}, уже было ${d.skipped}` +
+            (d.operationsComplete === false ? ` · История неполная: ${d.operationsReason || "лимит страниц"}` : "") +
+            (d.snapshotComplete === false ? " · Снимок брокера неполный" : "") +
+            (d.priceUpdated === false ? " · Котировки не обновлены, использована оценка брокера" : ""),
+      );
+      toast(d.message || (d.added ? `Загружено сделок: ${d.added}` : "Новых сделок нет"));
       reload();
     } catch (e) {
       setResult((e as Error).message);

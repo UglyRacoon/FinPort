@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Info, TrendingUp, Landmark, Percent } from "lucide-react";
+import { Info, Percent } from "lucide-react";
 import { headers, rub, num, pct, type Personal } from "../lib/model";
 
 type Bench = {
@@ -11,6 +11,8 @@ type Bench = {
   index?: { date: string; value: number }[];
   period?: { from?: string; to?: string };
   reason?: string;
+  coverage?: number;
+  status?: string;
 };
 
 type Infl = { ok: boolean; value?: number; asof?: string; source?: string };
@@ -25,6 +27,11 @@ type TaxReport = {
   base: number;
   tax: number;
   rate: number;
+  effectiveRate?: number;
+  estimate?: boolean;
+  complete?: boolean;
+  missingCost?: number;
+  warnings?: string[];
   positions: { ticker: string; name: string; quantity: number; value: number; cost: number; gain: number; tax: number }[];
 };
 
@@ -32,38 +39,60 @@ type TaxReport = {
 export function BetaPanel({ personal, xirr }: { personal: Personal; xirr: number | null }) {
   const [data, setData] = useState<Bench | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [updatedAt, setUpdatedAt] = useState("");
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    let alive = true;
-    setError("");
-    fetch("/api/benchmark", { headers: headers(), signal: AbortSignal.timeout(30000) })
-      .then((r) => r.json())
-      .then((d) => alive && setData(d))
-      .catch(() => alive && setError("Индекс недоступен"));
-    return () => {
-      alive = false;
-    };
-  }, [personal.asof, personal.first]);
-
-  const real = xirr != null && data?.alpha != null ? null : null;
+    const ctrl = new AbortController();
+    void (async () => {
+      try {
+        const r = await fetch("/api/benchmark?portfolioId=" + encodeURIComponent(personal.portfolioId || ""), {
+          headers: headers(),
+          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(30000)]),
+        });
+        if (!r.ok) throw Error("HTTP " + r.status);
+        const d = (await r.json()) as Bench;
+        if (ctrl.signal.aborted) return;
+        setData(d);
+        setError("");
+        setUpdatedAt(new Date().toISOString());
+      } catch (e) {
+        if (!ctrl.signal.aborted) {
+          setData(null);
+          setError(e instanceof Error && e.name === "TimeoutError" ? "Индекс не ответил вовремя" : "Индекс недоступен");
+        }
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
+    })();
+    return () => ctrl.abort();
+  }, [personal.portfolioId, personal.portfolioRevision, personal.asof, personal.first, retry]);
   return (
     <section className="panel padded">
       <div className="panel-head flush">
         <h2>Сравнение с индексом МосБиржи</h2>
         <span className="subtle-tag">IMOEX</span>
       </div>
-      {!data ? (
+      {loading && !data ? (
         <p className="notice"><Info size={16} /> Загружаем ряд индекса…</p>
-      ) : !data.ok ? (
-        <p className="notice"><Info size={16} /> {data.reason || error || "Нет истории для сравнения"}</p>
+      ) : error || !data ? (
+        <div className="notice">
+          <Info size={16} /> {error || "Нет данных для сравнения с IMOEX"}
+          <button className="text-button" onClick={() => { setLoading(true); setRetry((v) => v + 1); }}>Повторить</button>
+        </div>
+      ) : !data.ok || data.status === "insufficient" ? (
+        <p className="notice"><Info size={16} /> {data.reason || "Нет истории для сравнения"}</p>
+      ) : data.beta == null ? (
+        <p className="notice"><Info size={16} /> {data.reason || "Бета не определена: недостаточно вариации доходностей"}</p>
       ) : (
         <>
           <div className="detail-row">
             <span>Бета к IMOEX</span>
-            <b>{num(data.beta ?? 0, 2)}</b>
+            <b>{num(data.beta, 2)}</b>
           </div>
           <div className="detail-row">
             <span>Корреляция</span>
-            <b>{num(data.corr ?? 0, 2)}</b>
+            <b>{data.corr == null ? "—" : num(data.corr, 2)}</b>
           </div>
           <div className="detail-row">
             <span>Альфа (годовая)</span>
@@ -73,13 +102,14 @@ export function BetaPanel({ personal, xirr }: { personal: Personal; xirr: number
           </div>
           <div className="detail-row">
             <span>Дней в ряде</span>
-            <b>{data.points}</b>
+            <b>{data.points}{data.coverage ? ` из ${data.coverage}` : ""}</b>
           </div>
           <p className="muted small-text">
-            Доходности дневные, период {data.period?.from} — {data.period?.to}. Бета &gt; 1 — портфель
+            Доходности дневные по общим торговым датам, период {data.period?.from} — {data.period?.to}. Бета &gt; 1 — портфель
             ходит за индексом с большим размахом; альфа считается против безрисковой ставки{" "}
             {num(personal.rf ?? 10, 0)}%.
-            {real === null && xirr != null ? " XIRR портфеля: " + pct(xirr) + "." : ""}
+            {xirr != null ? " XIRR портфеля: " + pct(xirr) + "." : ""}
+            {updatedAt ? " Обновлено: " + new Date(updatedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) + "." : ""}
           </p>
         </>
       )}
@@ -139,20 +169,24 @@ export function TaxPanel({ personal }: { personal: Personal }) {
   const [report, setReport] = useState<TaxReport | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    let alive = true;
-    setError("");
-    fetch("/api/tax?year=" + year, { headers: headers(), signal: AbortSignal.timeout(20000) })
-      .then((r) => r.json())
-      .then((d) => {
-        if (!alive) return;
-        if (d.ok) setReport(d.report);
-        else setError(d.error || "Нет данных");
-      })
-      .catch(() => alive && setError("Налоги недоступны"));
-    return () => {
-      alive = false;
-    };
-  }, [year, personal.asof, personal.income?.length]);
+    const ctrl = new AbortController();
+    void (async () => {
+      try {
+        const r = await fetch(
+          "/api/tax?year=" + year + "&portfolioId=" + encodeURIComponent(personal.portfolioId || ""),
+          { headers: headers(), signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(20000)]) },
+        );
+        if (!r.ok) throw Error("HTTP " + r.status);
+        const d = await r.json();
+        if (ctrl.signal.aborted) return;
+        if (d.ok) { setReport(d.report); setError(""); }
+        else { setReport(null); setError(d.error || "Нет данных"); }
+      } catch {
+        if (!ctrl.signal.aborted) { setReport(null); setError("Налоги недоступны"); }
+      }
+    })();
+    return () => ctrl.abort();
+  }, [year, personal.portfolioId, personal.portfolioRevision, personal.asof, personal.income?.length]);
   const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - i);
   return (
     <section className="panel padded">

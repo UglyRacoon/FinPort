@@ -23,7 +23,7 @@ export function num(v) {
   /* «1 234,56» → 1234.56; «1,234.56» → 1234.56; «29.42,» → 29.42 */
   if (s.includes(",") && s.includes(".")) s = s.replace(/,/g, "");
   else if (s.includes(",")) s = s.replace(",", ".");
-  s = s.replace(/[^\d.\-]/g, "").replace(/\.+$/, "");
+  s = s.replace(/[^\d.-]/g, "").replace(/\.+$/, "");
   const n = Number(s);
   return Number.isFinite(n) ? n : 0;
 }

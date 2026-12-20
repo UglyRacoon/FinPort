@@ -8,10 +8,11 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "start": "node server.mjs",
-    "single": "npm run build && node scripts/build-single.mjs",
+    "single": "tsc -b && vite build --mode single && node scripts/build-single.mjs",
     "import": "node scripts/snowball-import.mjs",
     "import:broker": "node scripts/broker-import.mjs",
     "lint": "eslint .",
+    "test": "node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

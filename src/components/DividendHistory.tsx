@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, Info } from "lucide-react";
-import { headers, rub, num, dateText, type Personal } from "../lib/model";
+import { headers, num, dateText, type Personal } from "../lib/model";
 
 type Row = {
   ticker: string;
@@ -24,22 +24,28 @@ export default function DividendHistory({ personal }: { personal: Personal }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    let alive = true;
-    fetch("/api/dividends", { headers: headers(), signal: AbortSignal.timeout(60000) })
-      .then((r) => r.json())
-      .then((d) => {
-        if (!alive) return;
+    const ctrl = new AbortController();
+    void (async () => {
+      try {
+        const r = await fetch(
+          "/api/dividends?portfolioId=" + encodeURIComponent(personal.portfolioId || ""),
+          { headers: headers(), signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(60000)]) },
+        );
+        if (!r.ok) throw Error("HTTP " + r.status);
+        const d = await r.json();
+        if (ctrl.signal.aborted) return;
         if (d.ok) {
           setItems(d.items || []);
           setConfigured(!!d.configured);
           setOpen((d.items || [])[0]?.ticker || "");
+          setError("");
         } else setError(d.error || "Нет данных");
-      })
-      .catch(() => alive && setError("Дивиденды недоступны"));
-    return () => {
-      alive = false;
-    };
-  }, [personal.asof]);
+      } catch {
+        if (!ctrl.signal.aborted) setError("Дивиденды недоступны");
+      }
+    })();
+    return () => ctrl.abort();
+  }, [personal.portfolioId, personal.portfolioRevision, personal.asof]);
 
   const priceOf = (ticker: string) => {
     const h = (personal.holdings || []).find((x) => x.ticker === ticker);

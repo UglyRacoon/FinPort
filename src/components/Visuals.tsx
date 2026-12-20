@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 import {
   ArrowUpRight,
   Banknote,
@@ -49,13 +49,6 @@ export function Mark() {
     </svg>
   );
 }
-const LOGO_TICKERS = new Set([
-  "SBER", "SBERP", "GAZP", "LKOH", "MTSS", "TATN", "TATNP", "TRNFP", "SNGSP", "SNGS",
-  "X5", "HEAD", "DOMRF", "MRKV", "AFLT", "ROSN", "NVTK", "PLZL", "GMKN", "ALRS",
-  "MOEX", "VTBR", "BSPB", "CBOM", "MGNT", "LSR", "PIK", "SMLT", "T", "YDEX",
-  "OZON", "VKCO", "RUAL", "CHMF", "NLMK", "MAGN", "PHOR", "FEES", "HYDR", "IRAO",
-]);
-
 /** Логотип компании: /api/logo кеширует favicon; без него остаётся знак-заглушка. */
 function CompanyLogo({ ticker, name }: { ticker: string; name?: string }) {
   const [failed, setFailed] = useState(false);
@@ -191,10 +184,13 @@ export function MainChart({
   asof,
   marker,
   priceAxis = false,
+  dated,
 }: {
   values: number[];
   period: string;
   asof: string;
+  /** Фактические точки с датами для подписей оси и клавиатурной навигации. */
+  dated?: { date: string; value: number }[];
   /** Пунктирная линия-ориентир: value — в единицах графика, text — подпись. */
   marker?: { value: number; text: string; label?: string };
   /** Ось в рублях за бумагу, а не в миллионах стоимости позиции. */
@@ -228,17 +224,31 @@ export function MainChart({
     ? 145 - 7 - ((marker!.value - lo) / (hi - lo || 1)) * (145 - 14)
     : null;
   const days =
-    period === "1Н"
-      ? 6
-      : period === "1М"
-        ? 30
-        : period === "1Г"
-          ? 364
-          : period === "Все"
-            ? 729
+    period === "1Д"
+      ? 1
+      : period === "1Н"
+        ? 7
+        : period === "1М"
+          ? 30
+          : period === "1Г"
+            ? 365
             : 0;
   const dates = Array.from({ length: 5 }, (_, i) => {
-    if (!days) return ["10:00", "12:00", "14:00", "16:00", "18:00"][i];
+    if (dated && dated.length >= 2) {
+      const p = dated[Math.round((dated.length - 1) * (i / 4))];
+      return dateText(p.date, {
+        day: "numeric",
+        month: "short",
+        ...(period === "1Г" || period === "Все" ? { year: "2-digit" } : {}),
+      }).replace(".", "");
+    }
+    if (!days) {
+      /* без датированного ряда показываем реальную дату оценки, а не вымышленные часы */
+      const d = new Date(asof || new Date().toISOString());
+      if (Number.isNaN(d.getTime())) return "";
+      const dt = new Date(d.getTime() - Math.round((days || 4) * (1 - i / 4) * 86400e3));
+      return dateText(dt.toISOString(), { day: "numeric", month: "short" }).replace(".", "");
+    }
     const d = new Date(asof + "T12:00:00");
     d.setDate(d.getDate() - Math.round(days * (1 - i / 4)));
     return dateText(d.toISOString(), {
@@ -246,10 +256,29 @@ export function MainChart({
       ...(days < 35 ? { day: "numeric" } : { year: "2-digit" }),
     }).replace(".", "");
   });
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const cur = idx ?? values.length - 1;
+    if (e.key === "Home") setHover(0);
+    else if (e.key === "End") setHover(values.length - 1);
+    else if (e.key === "ArrowLeft") setHover(Math.max(0, cur - 1));
+    else setHover(Math.min(values.length - 1, cur + 1));
+  };
+  const selectedIdx = idx ?? (hover === null ? null : idx);
+  const selectedDate = selectedIdx != null && dated?.[selectedIdx]?.date;
   return (
     <div className="chart-area">
       <div
         className="chart-plot"
+        tabIndex={0}
+        role="group"
+        aria-label={
+          "График стоимости за период " + period + ". Стрелки влево и вправо перемещают по точкам."
+        }
+        onKeyDown={onKeyDown}
+        onFocus={() => setHover((h) => h ?? values.length - 1)}
+        onBlur={() => setHover(null)}
         onPointerMove={(e) =>
           setHover(
             Math.round(
@@ -386,6 +415,7 @@ export function MainChart({
               left: `${Math.min(82, Math.max(8, (idx / (values.length - 1)) * 100))}%`,
             }}
           >
+            {selectedDate ? dateText(selectedDate, { day: "numeric", month: "short", year: "numeric" }) + " · " : ""}
             {priceAxis ? rub(values[idx], 2) : rub(values[idx])}
           </div>
         )}
@@ -404,6 +434,12 @@ export function MainChart({
           <span key={i}>{d}</span>
         ))}
       </div>
+      {hover !== null && idx !== null && (
+        <span className="sr-only" aria-live="polite">
+          {selectedDate ? dateText(selectedDate, { day: "numeric", month: "long", year: "numeric" }) + ": " : ""}
+          {priceAxis ? rub(values[idx], 2) : rub(values[idx])}
+        </span>
+      )}
     </div>
   );
 }
@@ -417,6 +453,7 @@ export function Balance({
   asof,
   period,
   onPeriod,
+  datedSeries,
 }: {
   assets: Asset[];
   series: Record<string, number[]>;
@@ -427,6 +464,7 @@ export function Balance({
   asof: string;
   period: string;
   onPeriod: (p: string) => void;
+  datedSeries?: Record<string, { date: string; value: number; adj: number }[]>;
 }) {
   const [hidden, hide] = useState(false);
   const values = series[period] || [];
@@ -447,6 +485,11 @@ export function Balance({
     return { amount, pct: capital > 0 ? (amount / capital) * 100 : null };
   };
   const c = change(period);
+  const adjPoints = datedSeries?.[period];
+  const twrPct = adjPoints && adjPoints.length >= 2 && adjPoints[0].adj > 0
+    ? (adjPoints[adjPoints.length - 1].adj / adjPoints[0].adj - 1) * 100
+    : c.pct;
+  const pctShown = twrPct;
   const up = c.amount >= 0;
   const label: Record<string, string> = {
     "1Д": "за день",
@@ -495,11 +538,13 @@ export function Balance({
         <span className={"change-percent " + (up ? "positive" : "negative")}>
           {hidden
             ? "•••"
-            : c.pct == null
+            : pctShown == null
               ? "—"
-              : `${c.pct >= 0 ? "+" : "−"}${num(Math.abs(c.pct), 2)}%`}
+              : `${pctShown >= 0 ? "+" : "−"}${num(Math.abs(pctShown), 2)}%`}
         </span>
-        <span className="tiny muted">{label[period]}</span>
+        <span className="tiny muted">
+          {label[period]}{adjPoints && adjPoints.length >= 2 ? " · TWR" : ""}
+        </span>
       </div>
       <div className="balance-day tiny muted">
         за последний торговый день{" "}
@@ -514,7 +559,7 @@ export function Balance({
       {hidden ? (
         <div className="chart-empty">Стоимость скрыта</div>
       ) : (
-        <MainChart values={values} period={period} asof={asof} />
+        <MainChart values={values} period={period} asof={asof} dated={datedSeries?.[period]} />
       )}
     </section>
   );
